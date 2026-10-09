@@ -40,11 +40,12 @@ app.use(
 // ===============================
 app.use(express.json());
 
+
 app.use(
   cors({
     origin: [
       'http://localhost:5173',
-      'https://quick-show-client-henna.vercel.app'
+      'https://quick-show-d3be.vercel.app'
     ],
     credentials: true
   })
