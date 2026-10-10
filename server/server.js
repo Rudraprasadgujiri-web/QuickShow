@@ -1,31 +1,34 @@
 
-import express from 'express';
-import cors from 'cors';
-import 'dotenv/config';
+import dns from "node:dns";
+import https from "node:https";
+import express from "express";
+import cors from "cors";
+import "dotenv/config";
 
-import connectDB from './configs/db.js';
+import connectDB from "./configs/db.js";
+import { clerkMiddleware } from "@clerk/express";
+import { serve } from "inngest/express";
+import { inngest, functions } from "./inngest/index.js";
 
-import { clerkMiddleware } from '@clerk/express';
+import showRouter from "./routes/showRoutes.js";
+import bookingRouter from "./routes/bookingRoutes.js";
+import adminRouter from "./routes/adminRoutes.js";
+import userRouter from "./routes/userRoutes.js";
+import { stripeWebhooks } from "./controllers/stripeWebhooks.js";
 
-import { serve } from 'inngest/express';
-import { inngest, functions } from './inngest/index.js';
+// Network configuration — apply before making requests
+dns.setServers(["8.8.8.8", "8.8.4.4"]);
 
-import showRouter from './routes/showRoutes.js';
-import bookingRouter from './routes/bookingRoutes.js';
-import adminRouter from './routes/adminRoutes.js';
-import userRouter from './routes/userRoutes.js';
-
-import { stripeWebhooks } from './controllers/stripeWebhooks.js';
+https.globalAgent.options.minVersion = "TLSv1.2";
+https.globalAgent.options.maxVersion = "TLSv1.2";
 
 const app = express();
 const port = process.env.PORT || 3000;
 
-// ===============================
-// DATABASE
-// ===============================
+// Connect to MongoDB
 await connectDB();
 
-// ===============================
+
 // STRIPE WEBHOOK
 // IMPORTANT: Keep this BEFORE express.json()
 // ===============================
