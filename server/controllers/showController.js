@@ -4,19 +4,43 @@ import Show from "../models/Show.js";
 import { inngest } from "../inngest/index.js";
 
 // API to get now playing movies from TMDB API
-export const getNowPlayingMovies = async (req, res)=>{
+// API to get more now-playing movies from TMDB
+export const getNowPlayingMovies = async (req, res) => {
     try {
-        const { data } = await axios.get('https://api.themoviedb.org/3/movie/now_playing', {
-            headers: {Authorization : `Bearer ${process.env.TMDB_API_KEY}`}
-        })
+        const pages = [1, 2, 3];
 
-        const movies = data.results;
-        res.json({success: true, movies: movies})
+        const responses = await Promise.all(
+            pages.map(page =>
+                axios.get(
+                    `https://api.themoviedb.org/3/movie/now_playing?page=${page}`,
+                    {
+                        headers: {
+                            Authorization: `Bearer ${process.env.TMDB_API_KEY}`
+                        }
+                    }
+                )
+            )
+        );
+
+        const movies = responses.flatMap(
+            response => response.data.results
+        );
+
+        res.json({
+            success: true,
+            movies: movies
+        });
+
     } catch (error) {
-        console.error(error);
-        res.json({success: false, message: error.message})
+        console.error("Error fetching movies:", error.message);
+
+        res.status(500).json({
+            success: false,
+            message: "Unable to fetch movies from TMDB."
+        });
     }
-}
+};
+
 
 // API to add a new show to the database
 export const addShow = async (req, res) =>{
