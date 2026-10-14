@@ -36,7 +36,24 @@ const showSchema = new mongoose.Schema(
       type: Number,
       required: true,
     },
+   
+        city: {
+      type: String,
+      required: true,
+      trim: true,
+    },
 
+    theatre: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    language: {
+      type: String,
+      required: true,
+      trim: true,
+    },
     // Seats confirmed as booked after successful payment
     occupiedSeats: {
       type: mongoose.Schema.Types.Mixed,
