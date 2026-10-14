@@ -256,25 +256,7 @@ export const AppProvider = ({ children }) => {
        <AppContext.Provider value={value}>
         {children}
 
-        {/* Temporary button for API testing */}
-        <button
-            type="button"
-            onClick={testClerkToken}
-            style={{
-                position: "fixed",
-                bottom: "16px",
-                right: "16px",
-                zIndex: 9999,
-                padding: "10px 16px",
-                backgroundColor: "#2563eb",
-                color: "#ffffff",
-                border: "none",
-                borderRadius: "6px",
-                cursor: "pointer",
-            }}
-        >
-            Get Test Token
-        </button>
+       
     </AppContext.Provider>
 );
 }

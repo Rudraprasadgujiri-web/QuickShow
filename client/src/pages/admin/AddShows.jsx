@@ -2,10 +2,26 @@
 import React, { useEffect, useState } from 'react';
 import Loading from '../../components/Loading';
 import Title from '../../components/admin/Title';
-import { CheckIcon, DeleteIcon, StarIcon } from 'lucide-react';
+import {
+    CheckIcon,
+    DeleteIcon,
+    StarIcon,
+    Languages,
+} from 'lucide-react';
 import { kConverter } from '../../lib/kConverter';
 import { useAppContext } from '../../context/AppContext';
 import toast from 'react-hot-toast';
+
+const LANGUAGES = [
+    'Hindi',
+    'English',
+    'Marathi',
+    'Tamil',
+    'Telugu',
+    'Malayalam',
+    'Kannada',
+    'Other',
+];
 
 const AddShows = () => {
     const { axios, getToken, user, image_base_url } = useAppContext();
@@ -16,9 +32,26 @@ const AddShows = () => {
     const [selectedMovie, setSelectedMovie] = useState(null);
     const [dateTimeSelection, setDateTimeSelection] = useState({});
     const [dateTimeInput, setDateTimeInput] = useState('');
+
     const [showPrice, setShowPrice] = useState('');
+    const [city, setCity] = useState('');
+    const [theatre, setTheatre] = useState('');
+
+    // Multiple language selection
+    const [selectedLanguages, setSelectedLanguages] = useState(['Hindi']);
+    const [customLanguage, setCustomLanguage] = useState('');
+
     const [addingShow, setAddingShow] = useState(false);
     const [loadingMovies, setLoadingMovies] = useState(true);
+
+    // Select or deselect a language
+    const toggleLanguage = (lang) => {
+        setSelectedLanguages((previous) =>
+            previous.includes(lang)
+                ? previous.filter((item) => item !== lang)
+                : [...previous, lang]
+        );
+    };
 
     // Fetch movies from the backend
     useEffect(() => {
@@ -50,7 +83,15 @@ const AddShows = () => {
                         if (cancelled) return;
 
                         if (data.success) {
-                            setNowPlayingMovies(data.movies || []);
+                            const uniqueMovies = Array.from(
+                                new Map(
+                                    (data.movies || [])
+                                        .filter((movie) => movie.id != null)
+                                        .map((movie) => [movie.id, movie])
+                                ).values()
+                            );
+
+                            setNowPlayingMovies(uniqueMovies);
                         } else {
                             toast.error(
                                 data.message || 'Unable to load movies.'
@@ -101,11 +142,7 @@ const AddShows = () => {
             cancelled = true;
         };
     }, [user, axios, getToken]);
-{nowPlayingMovies.map((movie) => (
-    <div key={movie.id}>
-        {/* Your existing movie card */}
-    </div>
-))}
+
     // Add a date and time
     const handleDateTimeAdd = () => {
         if (!dateTimeInput) {
@@ -117,6 +154,11 @@ const AddShows = () => {
 
         if (!date || !time) {
             toast.error('Invalid date or time.');
+            return;
+        }
+
+        if (new Date(dateTimeInput) <= new Date()) {
+            toast.error('Please select a future date and time.');
             return;
         }
 
@@ -137,7 +179,7 @@ const AddShows = () => {
         setDateTimeInput('');
     };
 
-    // Remove a selected show time
+    // Remove a selected showtime
     const handleRemoveTime = (date, time) => {
         setDateTimeSelection((previous) => {
             const remainingTimes = (previous[date] || []).filter(
@@ -156,12 +198,57 @@ const AddShows = () => {
         });
     };
 
-    // Submit selected movie and show details
+    // Submit show details for all selected languages
     const handleSubmit = async () => {
         const price = Number(showPrice);
 
+        const finalLanguages = [
+            ...new Set(
+                selectedLanguages
+                    .map((lang) =>
+                        lang === 'Other'
+                            ? customLanguage.trim()
+                            : lang.trim()
+                    )
+                    .filter(Boolean)
+            ),
+        ];
+
         if (!selectedMovie) {
             toast.error('Please select a movie.');
+            return;
+        }
+
+        if (!city.trim()) {
+            toast.error('Please enter a city.');
+            return;
+        }
+
+        if (!theatre.trim()) {
+            toast.error('Please enter a theatre name.');
+            return;
+        }
+
+        if (selectedLanguages.length === 0) {
+            toast.error('Please select at least one language.');
+            return;
+        }
+
+        if (
+            selectedLanguages.includes('Other') &&
+            !customLanguage.trim()
+        ) {
+            toast.error('Please enter the custom language name.');
+            return;
+        }
+
+        if (finalLanguages.length === 0) {
+            toast.error('Please select at least one language.');
+            return;
+        }
+
+        if (finalLanguages.some((lang) => lang.length > 50)) {
+            toast.error('Language names cannot exceed 50 characters.');
             return;
         }
 
@@ -170,7 +257,7 @@ const AddShows = () => {
         );
 
         if (!hasShowTimes) {
-            toast.error('Please select at least one show time.');
+            toast.error('Please select at least one showtime.');
             return;
         }
 
@@ -186,7 +273,6 @@ const AddShows = () => {
         try {
             setAddingShow(true);
 
-            // Backend expects an array of objects containing date and times.
             const showsInput = Object.entries(dateTimeSelection).map(
                 ([date, times]) => ({
                     date,
@@ -194,35 +280,47 @@ const AddShows = () => {
                 })
             );
 
-            const payload = {
-                movieId: selectedMovie,
-                showsInput,
-                showPrice: price,
-            };
-
             const token = await getToken();
 
-            const { data } = await axios.post(
-                '/api/show/add',
-                payload,
-                {
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                    },
-                }
-            );
+            // Create shows separately for each selected language
+            for (const selectedLanguage of finalLanguages) {
+                const payload = {
+                    movieId: selectedMovie,
+                    showsInput,
+                    showPrice: price,
+                    city: city.trim(),
+                    theatre: theatre.trim(),
+                    language: selectedLanguage,
+                };
 
-            if (!data.success) {
-                toast.error(data.message || 'Unable to add show.');
-                return;
+                const { data } = await axios.post(
+                    '/api/show/add',
+                    payload,
+                    {
+                        headers: {
+                            Authorization: `Bearer ${token}`,
+                        },
+                    }
+                );
+
+                if (!data.success) {
+                    throw new Error(
+                        data.message ||
+                        `Failed to add ${selectedLanguage} shows.`
+                    );
+                }
             }
 
-            toast.success(data.message || 'Shows added successfully.');
+            toast.success(
+                `Shows added successfully for ${finalLanguages.length} language(s).`
+            );
 
-            setSelectedMovie(null);
+            // Keep movie, city, and theatre for the next entry
             setDateTimeSelection({});
             setDateTimeInput('');
             setShowPrice('');
+            setSelectedLanguages(['Hindi']);
+            setCustomLanguage('');
         } catch (error) {
             console.error(
                 'Add show request failed:',
@@ -231,19 +329,18 @@ const AddShows = () => {
 
             toast.error(
                 error.response?.data?.message ||
-                'Unable to add show. Check the server logs.'
+                error.message ||
+                'Unable to add shows. Check the server logs.'
             );
         } finally {
             setAddingShow(false);
         }
     };
 
-    // Loading screen
     if (loadingMovies) {
         return <Loading />;
     }
 
-    // Empty movie list
     if (nowPlayingMovies.length === 0) {
         return (
             <div className="p-6">
@@ -266,7 +363,7 @@ const AddShows = () => {
     }
 
     return (
-        <>
+        <div className="pb-10">
             <Title text1="Add" text2="Shows" />
 
             <p className="mt-10 text-lg font-medium">
@@ -277,21 +374,12 @@ const AddShows = () => {
             <div className="overflow-x-auto pb-4">
                 <div className="group mt-4 flex w-max flex-wrap gap-4">
                     {nowPlayingMovies.map((movie) => (
-                        <div
+                        <button
+                            type="button"
                             key={movie.id}
-                            role="button"
-                            tabIndex={0}
+                            aria-pressed={selectedMovie === movie.id}
                             onClick={() => setSelectedMovie(movie.id)}
-                            onKeyDown={(event) => {
-                                if (
-                                    event.key === 'Enter' ||
-                                    event.key === ' '
-                                ) {
-                                    event.preventDefault();
-                                    setSelectedMovie(movie.id);
-                                }
-                            }}
-                            className={`relative max-w-40 cursor-pointer transition duration-300 hover:-translate-y-1 ${
+                            className={`relative w-36 shrink-0 text-left transition duration-300 hover:-translate-y-1 sm:w-40 ${
                                 selectedMovie !== null &&
                                 selectedMovie !== movie.id
                                     ? 'opacity-50'
@@ -303,36 +391,37 @@ const AddShows = () => {
                                     src={
                                         movie.poster_path
                                             ? `${image_base_url}${movie.poster_path}`
-                                            : ''
+                                            : 'https://placehold.co/300x450?text=No+Poster'
                                     }
                                     alt={movie.title || 'Movie poster'}
-                                    className="w-full object-cover brightness-90"
+                                    className={`aspect-[2/3] w-full rounded-lg object-cover brightness-90 ${
+                                        selectedMovie === movie.id
+                                            ? 'ring-2 ring-primary'
+                                            : ''
+                                    }`}
                                 />
 
-                                <div className="absolute bottom-0 left-0 flex w-full items-center justify-between bg-black/70 p-2 text-sm">
-                                    <p className="flex items-center gap-1 text-gray-400">
-                                        <StarIcon className="h-4 w-4 fill-primary text-primary" />
+                                <div className="absolute bottom-0 left-0 flex w-full items-center justify-between bg-black/75 p-2 text-xs">
+                                    <span className="flex items-center gap-1 text-gray-300">
+                                        <StarIcon className="h-3.5 w-3.5 fill-primary text-primary" />
                                         {Number(
                                             movie.vote_average || 0
                                         ).toFixed(1)}
-                                    </p>
+                                    </span>
 
-                                    <p className="text-gray-300">
+                                    <span className="text-gray-300">
                                         {kConverter(movie.vote_count || 0)} Votes
-                                    </p>
+                                    </span>
                                 </div>
+
+                                {selectedMovie === movie.id && (
+                                    <div className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full bg-primary shadow-lg">
+                                        <CheckIcon className="h-4 w-4 text-white" />
+                                    </div>
+                                )}
                             </div>
 
-                            {selectedMovie === movie.id && (
-                                <div className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded bg-primary">
-                                    <CheckIcon
-                                        className="h-4 w-4 text-white"
-                                        strokeWidth={2.5}
-                                    />
-                                </div>
-                            )}
-
-                            <p className="truncate font-medium">
+                            <p className="mt-2 truncate font-medium">
                                 {movie.title}
                             </p>
 
@@ -340,54 +429,186 @@ const AddShows = () => {
                                 {movie.release_date ||
                                     'Release date unavailable'}
                             </p>
-                        </div>
+                        </button>
                     ))}
                 </div>
             </div>
 
-            {/* Show price */}
-            <div className="mt-8">
-                <label className="mb-2 block text-sm font-medium">
-                    Show Price
+            {/* City */}
+            <div className="mt-8 max-w-xl">
+                <label
+                    htmlFor="show-city"
+                    className="mb-2 block text-sm font-medium"
+                >
+                    City
                 </label>
 
-                <div className="inline-flex items-center gap-2 rounded-md border border-gray-600 px-3 py-2">
-                    <p className="text-sm text-gray-400">{currency}</p>
+                <input
+                    id="show-city"
+                    type="text"
+                    value={city}
+                    onChange={(event) => setCity(event.target.value)}
+                    placeholder="e.g. Mumbai"
+                    maxLength={100}
+                    autoComplete="address-level2"
+                    className="w-full rounded-lg border border-gray-700 bg-white/5 px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-1 focus:ring-primary"
+                />
+            </div>
+
+            {/* Theatre */}
+            <div className="mt-5 max-w-xl">
+                <label
+                    htmlFor="show-theatre"
+                    className="mb-2 block text-sm font-medium"
+                >
+                    Theatre / Cinema Name
+                </label>
+
+                <input
+                    id="show-theatre"
+                    type="text"
+                    value={theatre}
+                    onChange={(event) => setTheatre(event.target.value)}
+                    placeholder="e.g. PVR Cinemas"
+                    maxLength={150}
+                    className="w-full rounded-lg border border-gray-700 bg-white/5 px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-1 focus:ring-primary"
+                />
+            </div>
+
+            {/* Multiple language selection */}
+            <div className="mt-8 max-w-3xl">
+                <div className="mb-4">
+                    <label className="block text-base font-semibold">
+                        Show Languages
+                    </label>
+
+                    <p className="mt-1 text-sm text-gray-400">
+                        Select all languages available for this movie.
+                    </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                    {LANGUAGES.map((lang) => {
+                        const isSelected = selectedLanguages.includes(lang);
+
+                        return (
+                            <button
+                                key={lang}
+                                type="button"
+                                aria-pressed={isSelected}
+                                onClick={() => toggleLanguage(lang)}
+                                className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 py-3 text-sm font-medium transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/60 ${
+                                    isSelected
+                                        ? 'border-primary bg-primary text-white shadow-lg shadow-primary/20'
+                                        : 'border-gray-700 bg-white/[0.03] text-gray-300 hover:border-primary/70 hover:bg-primary/10 hover:text-white'
+                                }`}
+                            >
+                                {isSelected ? (
+                                    <CheckIcon className="h-4 w-4 shrink-0" />
+                                ) : (
+                                    <Languages className="h-4 w-4 shrink-0 opacity-70" />
+                                )}
+
+                                <span>{lang}</span>
+                            </button>
+                        );
+                    })}
+                </div>
+
+                {selectedLanguages.includes('Other') && (
+                    <div className="mt-4 max-w-xl">
+                        <label
+                            htmlFor="custom-show-language"
+                            className="mb-2 block text-sm font-medium"
+                        >
+                            Enter Language Name
+                        </label>
+
+                        <input
+                            id="custom-show-language"
+                            type="text"
+                            value={customLanguage}
+                            onChange={(event) =>
+                                setCustomLanguage(event.target.value)
+                            }
+                            placeholder="e.g. Konkani"
+                            maxLength={50}
+                            className="w-full rounded-lg border border-gray-700 bg-white/5 px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-1 focus:ring-primary"
+                        />
+                    </div>
+                )}
+
+                <div className="mt-4 rounded-xl border border-primary/20 bg-primary/10 p-3">
+                    <p className="text-sm text-gray-400">
+                        Selected languages:
+                    </p>
+
+                    <p className="mt-1 font-semibold text-primary">
+                        {selectedLanguages.length === 0
+                            ? 'None selected'
+                            : selectedLanguages
+                                  .map((lang) =>
+                                      lang === 'Other'
+                                          ? customLanguage.trim() ||
+                                            'Enter a language'
+                                          : lang
+                                  )
+                                  .join(', ')}
+                    </p>
+                </div>
+            </div>
+
+            {/* Ticket price */}
+            <div className="mt-8">
+                <label
+                    htmlFor="show-price"
+                    className="mb-2 block text-sm font-medium"
+                >
+                    Ticket Price
+                </label>
+
+                <div className="inline-flex items-center gap-2 rounded-lg border border-gray-700 bg-white/[0.03] px-4 py-3 focus-within:border-primary">
+                    <span className="text-sm text-gray-400">
+                        {currency}
+                    </span>
 
                     <input
+                        id="show-price"
                         min="0.01"
                         step="0.01"
                         type="number"
                         value={showPrice}
-                        onChange={(event) =>
-                            setShowPrice(event.target.value)
-                        }
-                        placeholder="Enter show price"
-                        className="w-40 bg-transparent outline-none"
+                        onChange={(event) => setShowPrice(event.target.value)}
+                        placeholder="Enter ticket price"
+                        className="w-40 bg-transparent text-sm outline-none"
                     />
                 </div>
             </div>
 
             {/* Date and time selection */}
-            <div className="mt-6">
-                <label className="mb-2 block text-sm font-medium">
+            <div className="mt-8">
+                <label
+                    htmlFor="show-datetime"
+                    className="mb-2 block text-sm font-medium"
+                >
                     Select Date and Time
                 </label>
 
-                <div className="inline-flex flex-wrap gap-3 rounded-lg border border-gray-600 p-2">
+                <div className="inline-flex flex-wrap gap-3 rounded-xl border border-gray-700 bg-white/[0.03] p-3">
                     <input
+                        id="show-datetime"
                         type="datetime-local"
                         value={dateTimeInput}
                         onChange={(event) =>
                             setDateTimeInput(event.target.value)
                         }
-                        className="rounded-md bg-transparent outline-none"
+                        className="rounded-md bg-transparent text-sm outline-none"
                     />
 
                     <button
                         type="button"
                         onClick={handleDateTimeAdd}
-                        className="cursor-pointer rounded-lg bg-primary/80 px-3 py-2 text-sm text-white hover:bg-primary"
+                        className="rounded-lg bg-primary/90 px-4 py-2 text-sm font-medium text-white transition hover:bg-primary"
                     >
                         Add Time
                     </button>
@@ -396,20 +617,24 @@ const AddShows = () => {
 
             {/* Selected dates and times */}
             {Object.keys(dateTimeSelection).length > 0 && (
-                <div className="mt-6">
-                    <h2 className="mb-2">Selected Date-Time</h2>
+                <div className="mt-6 max-w-2xl rounded-xl border border-gray-700 bg-white/[0.02] p-4">
+                    <h2 className="font-semibold">
+                        Selected Date-Time
+                    </h2>
 
-                    <ul className="space-y-3">
+                    <ul className="mt-4 space-y-4">
                         {Object.entries(dateTimeSelection).map(
                             ([date, times]) => (
                                 <li key={date}>
-                                    <div className="font-medium">{date}</div>
+                                    <p className="mb-2 text-sm font-medium">
+                                        {date}
+                                    </p>
 
-                                    <div className="mt-1 flex flex-wrap gap-2 text-sm">
+                                    <div className="flex flex-wrap gap-2">
                                         {times.map((time) => (
                                             <div
                                                 key={time}
-                                                className="flex items-center rounded border border-primary px-2 py-1"
+                                                className="flex items-center gap-2 rounded-lg border border-primary/50 bg-primary/10 px-3 py-2 text-sm"
                                             >
                                                 <span>{time}</span>
 
@@ -422,7 +647,7 @@ const AddShows = () => {
                                                             time
                                                         )
                                                     }
-                                                    className="ml-2 text-red-500 hover:text-red-700"
+                                                    className="text-red-400 transition hover:text-red-300"
                                                 >
                                                     <DeleteIcon
                                                         width={15}
@@ -444,11 +669,13 @@ const AddShows = () => {
                 type="button"
                 onClick={handleSubmit}
                 disabled={addingShow}
-                className="mt-6 cursor-pointer rounded bg-primary px-8 py-2 text-white transition-all hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+                className="mt-8 rounded-xl bg-primary px-8 py-3 font-medium text-white shadow-lg shadow-primary/10 transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
-                {addingShow ? 'Adding Show...' : 'Add Show'}
+                {addingShow
+                    ? 'Adding Shows...'
+                    : `Add Shows (${selectedLanguages.length} language${selectedLanguages.length === 1 ? '' : 's'})`}
             </button>
-        </>
+        </div>
     );
 };
 
