@@ -119,6 +119,21 @@ export const AppProvider = ({ children }) => {
         }
     };
 
+    const testClerkToken = async () => {
+    try {
+        const token = await getToken();
+
+        if (token) {
+            console.log("Clerk token retrieved successfully");
+            await navigator.clipboard.writeText(token);
+            console.log("Token copied to clipboard.");
+        } else {
+            console.log("No token available. Please log in first.");
+        }
+    } catch (error) {
+        console.error("Unable to get Clerk token:", error);
+    }
+};
     // Update and persist the selected city and country.
     const updateLocation = (city, country) => {
         if (!city || !country) return;
@@ -237,11 +252,31 @@ export const AppProvider = ({ children }) => {
         fetchCities,
     };
 
-    return (
-        <AppContext.Provider value={value}>
-            {children}
-        </AppContext.Provider>
-    );
-};
+   return (
+       <AppContext.Provider value={value}>
+        {children}
+
+        {/* Temporary button for API testing */}
+        <button
+            type="button"
+            onClick={testClerkToken}
+            style={{
+                position: "fixed",
+                bottom: "16px",
+                right: "16px",
+                zIndex: 9999,
+                padding: "10px 16px",
+                backgroundColor: "#2563eb",
+                color: "#ffffff",
+                border: "none",
+                borderRadius: "6px",
+                cursor: "pointer",
+            }}
+        >
+            Get Test Token
+        </button>
+    </AppContext.Provider>
+);
+}
 
 export const useAppContext = () => useContext(AppContext);

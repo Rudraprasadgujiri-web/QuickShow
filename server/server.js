@@ -25,42 +25,47 @@ https.globalAgent.options.maxVersion = "TLSv1.2";
 const app = express();
 const port = process.env.PORT || 3000;
 
-// Connect to MongoDB
+// Connect to MongoDB before starting the server.
 await connectDB();
 
 // Allowed frontend origins
 const allowedOrigins = [
-    "http://localhost:5173",
-    "https://quick-show-d3be.vercel.app",
-    "https://quick-show-two-pink.vercel.app",
+  "http://localhost:5173",
+  "https://quick-show-d3be.vercel.app",
+  "https://quick-show-two-pink.vercel.app",
 ];
 
-app.use(cors({
+app.use(
+  cors({
     origin: (origin, callback) => {
-        if (
-            !origin ||
-            allowedOrigins.includes(origin) ||
-            /^https:\/\/quick-show-d3be-[a-z0-9-]+-rudra-d07b\.vercel\.app$/.test(origin)
-        ) {
-            callback(null, true);
-        } else {
-            callback(new Error("Not allowed by CORS: " + origin));
-        }
-    },
-    credentials: true
-}));
+      if (
+        !origin ||
+        allowedOrigins.includes(origin) ||
+        /^https:\/\/quick-show-d3be-[a-z0-9-]+-rudra-d07b\.vercel\.app$/.test(
+          origin
+        )
+      ) {
+        return callback(null, true);
+      }
 
-// Stripe webhook must receive the raw request body
+      return callback(new Error("Not allowed by CORS: " + origin));
+    },
+    credentials: true,
+  })
+);
+
+// IMPORTANT: Stripe needs the raw request body for signature verification.
+// Register this route before express.json().
 app.use(
   "/api/stripe",
   express.raw({ type: "application/json" }),
   stripeWebhooks
 );
 
-// Parse JSON for other routes
+// Parse JSON for all other API routes.
 app.use(express.json());
 
-// Clerk middleware
+// Register Clerk middleware once.
 app.use(clerkMiddleware());
 
 // Basic route
@@ -72,7 +77,7 @@ app.get("/", (req, res) => {
 app.get("/api/health", (req, res) => {
   res.json({
     success: true,
-    message: "Server is Live!"
+    message: "Server is Live!",
   });
 });
 
@@ -81,7 +86,7 @@ app.use(
   "/api/inngest",
   serve({
     client: inngest,
-    functions
+    functions,
   })
 );
 
@@ -91,7 +96,17 @@ app.use("/api/booking", bookingRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/user", userRouter);
 
-// Local development
+// Check required Clerk configuration without printing secrets.
+console.log(
+  "Clerk publishable key loaded:",
+  Boolean(process.env.CLERK_PUBLISHABLE_KEY)
+);
+
+if (!process.env.CLERK_PUBLISHABLE_KEY) {
+  console.warn("CLERK_PUBLISHABLE_KEY is missing from server environment.");
+}
+
+// Start local server only outside Vercel.
 if (!process.env.VERCEL) {
   app.listen(port, () => {
     console.log(`Server listening at http://localhost:${port}`);
