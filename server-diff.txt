@@ -1,0 +1,139 @@
+﻿diff --git a/server/server.js b/server/server.js
+index 5278e6b..cb8aa88 100644
+--- a/server/server.js
++++ b/server/server.js
+@@ -16,7 +16,7 @@ import adminRouter from "./routes/adminRoutes.js";
+ import userRouter from "./routes/userRoutes.js";
+ import { stripeWebhooks } from "./controllers/stripeWebhooks.js";
+ 
+-// Network configuration ΓÇö apply before making requests
++// Network configuration
+ dns.setServers(["8.8.8.8", "8.8.4.4"]);
+ 
+ https.globalAgent.options.minVersion = "TLSv1.2";
+@@ -28,83 +28,77 @@ const port = process.env.PORT || 3000;
+ // Connect to MongoDB
+ await connectDB();
+ 
++// Allowed frontend origins
++const allowedOrigins = [
++  "http://localhost:5173",
++  "https://quick-show-d3be.vercel.app",
++  "https://quick-show-two-pink.vercel.app"
++  
++];
+ 
+-// STRIPE WEBHOOK
+-// IMPORTANT: Keep this BEFORE express.json()
+-// ===============================
+-app.use(
+-  '/api/stripe',
+-  express.raw({ type: 'application/json' }),
+-  stripeWebhooks
+-);
+-
+-// ===============================
+-// MIDDLEWARE
+-// ===============================
+-app.use(express.json());
+-
+-
++// CORS middleware
+ app.use(
+   cors({
+-    origin: [
+-      'http://localhost:5173',
+-      'https://quick-show-d3be.vercel.app'
+-    ],
++    origin: (origin, callback) => {
++      // Allow requests without an Origin header
++      if (!origin || allowedOrigins.includes(origin)) {
++        return callback(null, true);
++      }
++
++      console.error("CORS blocked origin:", origin);
++      return callback(new Error("Origin not allowed by CORS"));
++    },
+     credentials: true
+   })
+ );
+ 
++// Stripe webhook must receive the raw request body
++app.use(
++  "/api/stripe",
++  express.raw({ type: "application/json" }),
++  stripeWebhooks
++);
++
++// Parse JSON for other routes
++app.use(express.json());
++
++// Clerk middleware
+ app.use(clerkMiddleware());
+ 
+-// ===============================
+-// BASIC ROUTE
+-// ===============================
+-app.get('/', (req, res) => {
+-  res.send('Server is Live!');
++// Basic route
++app.get("/", (req, res) => {
++  res.send("Server is Live!");
+ });
+ 
+ // Health check
+-app.get('/api/health', (req, res) => {
++app.get("/api/health", (req, res) => {
+   res.json({
+     success: true,
+-    message: 'Server is Live!'
++    message: "Server is Live!"
+   });
+ });
+ 
+-// ===============================
+-// INNGEST
+-// ===============================
++// Inngest
+ app.use(
+-  '/api/inngest',
++  "/api/inngest",
+   serve({
+     client: inngest,
+     functions
+   })
+ );
+ 
+-// ===============================
+-// API ROUTES
+-// ===============================
+-app.use('/api/show', showRouter);
+-
+-app.use('/api/booking', bookingRouter);
+-
+-app.use('/api/admin', adminRouter);
+-
+-app.use('/api/user', userRouter);
++// API routes
++app.use("/api/show", showRouter);
++app.use("/api/booking", bookingRouter);
++app.use("/api/admin", adminRouter);
++app.use("/api/user", userRouter);
+ 
+-// ===============================
+-// LOCAL DEVELOPMENT
+-// ===============================
+-// Vercel does NOT need app.listen().
+-// This runs only when you start the server locally.
++// Local development
+ if (!process.env.VERCEL) {
+   app.listen(port, () => {
+     console.log(`Server listening at http://localhost:${port}`);
+   });
+ }
+ 
+-// ===============================
+-// VERCEL EXPORT
+-// ===============================
++// Vercel serverless export
+ export default app;
