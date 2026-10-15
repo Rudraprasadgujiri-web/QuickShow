@@ -1,5 +1,11 @@
 
-import { createContext, useContext, useEffect, useState } from "react";
+import {
+    createContext,
+    useContext,
+    useCallback,
+    useEffect,
+    useState,
+} from "react";
 import axios from "axios";
 import { useAuth, useUser } from "@clerk/clerk-react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -14,21 +20,20 @@ export const DEFAULT_LOCATION = {
     country: "India",
 };
 
-export const COUNTRIES_API = "https://countriesnow.space/api/v0.1";
+export const COUNTRIES_API =
+    "https://countriesnow.space/api/v0.1";
 
 export const AppProvider = ({ children }) => {
     const [isAdmin, setIsAdmin] = useState(false);
     const [shows, setShows] = useState([]);
     const [favoriteMovies, setFavoriteMovies] = useState([]);
 
-    // Global country and city data
     const [countries, setCountries] = useState([]);
     const [cities, setCities] = useState([]);
     const [loadingCountries, setLoadingCountries] = useState(false);
     const [loadingCities, setLoadingCities] = useState(false);
     const [locationError, setLocationError] = useState("");
 
-    // Restore the saved location or default to Mumbai, India.
     const [selectedLocation, setSelectedLocation] = useState(() => {
         try {
             const saved = localStorage.getItem("quickshow-location");
@@ -52,13 +57,18 @@ export const AppProvider = ({ children }) => {
 
     const image_base_url = import.meta.env.VITE_TMDB_IMAGE_BASE_URL;
 
-    const { user } = useUser();
-    const { getToken } = useAuth();
+    const { user, isLoaded: isUserLoaded } = useUser();
+    const {
+        getToken,
+        isLoaded: isAuthLoaded,
+        isSignedIn,
+    } = useAuth();
+
     const location = useLocation();
     const navigate = useNavigate();
 
-    // Fetch available countries from the API.
-    const fetchCountries = async () => {
+    // Fetch available countries.
+    const fetchCountries = useCallback(async () => {
         setLoadingCountries(true);
         setLocationError("");
 
@@ -68,7 +78,7 @@ export const AppProvider = ({ children }) => {
             );
 
             if (data.error) {
-                throw new Error(data.msg || "Could not load countries");
+                throw new Error(data.msg || "Could not load countries.");
             }
 
             const countryNames = (data.data || [])
@@ -78,15 +88,17 @@ export const AppProvider = ({ children }) => {
 
             setCountries(countryNames);
         } catch (error) {
-            console.error("Country API error:", error);
-            setLocationError("Could not load countries. Please try again.");
+            console.error("Country API error:", error.message);
+            setLocationError(
+                "Could not load countries. Please try again."
+            );
         } finally {
             setLoadingCountries(false);
         }
-    };
+    }, []);
 
-    // Fetch cities belonging to the selected country.
-    const fetchCities = async (country) => {
+    // Fetch cities for a country.
+    const fetchCities = useCallback(async (country) => {
         if (!country) {
             setCities([]);
             return;
@@ -102,7 +114,7 @@ export const AppProvider = ({ children }) => {
             );
 
             if (data.error) {
-                throw new Error(data.msg || "Could not load cities");
+                throw new Error(data.msg || "Could not load cities.");
             }
 
             const cityNames = (data.data || [])
@@ -111,31 +123,18 @@ export const AppProvider = ({ children }) => {
 
             setCities(cityNames);
         } catch (error) {
-            console.error("City API error:", error);
+            console.error("City API error:", error.message);
             setCities([]);
-            setLocationError("Could not load cities. Please try again.");
+            setLocationError(
+                "Could not load cities. Please try again."
+            );
         } finally {
             setLoadingCities(false);
         }
-    };
+    }, []);
 
-    const testClerkToken = async () => {
-    try {
-        const token = await getToken();
-
-        if (token) {
-            console.log("Clerk token retrieved successfully");
-            await navigator.clipboard.writeText(token);
-            console.log("Token copied to clipboard.");
-        } else {
-            console.log("No token available. Please log in first.");
-        }
-    } catch (error) {
-        console.error("Unable to get Clerk token:", error);
-    }
-};
     // Update and persist the selected city and country.
-    const updateLocation = (city, country) => {
+    const updateLocation = useCallback((city, country) => {
         if (!city || !country) return;
 
         const newLocation = { city, country };
@@ -150,84 +149,164 @@ export const AppProvider = ({ children }) => {
         } catch (error) {
             console.error("Could not save location:", error);
         }
-    };
+    }, []);
 
-    const fetchIsAdmin = async () => {
+    // Get the current Clerk session token.
+    const getAuthHeaders = useCallback(async () => {
+        const token = await getToken();
+
+        if (!token) {
+            throw new Error(
+                "No Clerk session token is available. Please sign in again."
+            );
+        }
+
+        return {
+            Authorization: `Bearer ${token}`,
+        };
+    }, [getToken]);
+
+    // Check whether the signed-in user is an administrator.
+    const fetchIsAdmin = useCallback(async () => {
+        if (!isAuthLoaded || !isUserLoaded || !isSignedIn || !user) {
+            setIsAdmin(false);
+            return;
+        }
+
         try {
-            const { data } = await axios.get("/api/admin/is-admin", {
-                headers: {
-                    Authorization: `Bearer ${await getToken()}`,
-                },
-            });
+            const headers = await getAuthHeaders();
 
-            setIsAdmin(data.isAdmin);
+            const { data } = await axios.get(
+                "/api/admin/is-admin",
+                { headers }
+            );
 
-            if (
-                !data.isAdmin &&
-                location.pathname.startsWith("/admin")
-            ) {
+            const adminStatus =
+                data.success === true && data.isAdmin === true;
+
+            setIsAdmin(adminStatus);
+
+            if (!adminStatus && location.pathname.startsWith("/admin")) {
                 navigate("/");
                 toast.error(
-                    "You are not authorized to access admin dashboard"
+                    "You are not authorized to access the admin dashboard."
                 );
             }
         } catch (error) {
-            console.error(error);
-        }
-    };
+            const status = error.response?.status;
 
-    const fetchShows = async () => {
+            console.error("Admin status check failed:", {
+                status,
+                message:
+                    error.response?.data?.message || error.message,
+            });
+
+            setIsAdmin(false);
+
+            if (status === 401) {
+                toast.error("Your session has expired. Please sign in again.");
+            }
+        }
+    }, [
+        getAuthHeaders,
+        isAuthLoaded,
+        isUserLoaded,
+        isSignedIn,
+        user,
+        location.pathname,
+        navigate,
+    ]);
+
+    // Fetch public movie/show data.
+    const fetchShows = useCallback(async () => {
         try {
             const { data } = await axios.get("/api/show/all");
 
             if (data.success) {
-                setShows(data.shows);
+                setShows(data.shows || []);
             } else {
-                toast.error(data.message);
+                console.error("Fetch shows failed:", data.message);
             }
         } catch (error) {
-            console.error("Fetch shows error:", error);
+            console.error(
+                "Fetch shows error:",
+                error.response?.data?.message || error.message
+            );
         }
-    };
+    }, []);
 
-    const fetchFavoriteMovies = async () => {
+    // Fetch favorite movies for the signed-in user.
+    const fetchFavoriteMovies = useCallback(async () => {
+        if (!isAuthLoaded || !isUserLoaded || !isSignedIn || !user) {
+            setFavoriteMovies([]);
+            return;
+        }
+
         try {
-            const { data } = await axios.get("/api/user/favorites", {
-                headers: {
-                    Authorization: `Bearer ${await getToken()}`,
-                },
-            });
+            const headers = await getAuthHeaders();
+
+            const { data } = await axios.get(
+                "/api/user/favorites",
+                { headers }
+            );
 
             if (data.success) {
-                setFavoriteMovies(data.movies);
+                setFavoriteMovies(data.movies || []);
             } else {
-                toast.error(data.message);
+                console.error(
+                    "Fetch favorites failed:",
+                    data.message
+                );
             }
         } catch (error) {
-            console.error("Fetch favorites error:", error);
+            console.error("Fetch favorites error:", {
+                status: error.response?.status,
+                message:
+                    error.response?.data?.message || error.message,
+            });
         }
-    };
+    }, [
+        getAuthHeaders,
+        isAuthLoaded,
+        isUserLoaded,
+        isSignedIn,
+        user,
+    ]);
 
-    // Load countries when the application starts.
+    // Load countries once.
     useEffect(() => {
         fetchCountries();
-    }, []);
+    }, [fetchCountries]);
 
-    // Load cities for the saved/default country.
+    // Load cities whenever the selected country changes.
     useEffect(() => {
         fetchCities(selectedLocation.country);
-    }, []);
+    }, [selectedLocation.country, fetchCities]);
 
+    // Load shows once.
     useEffect(() => {
         fetchShows();
-    }, []);
+    }, [fetchShows]);
 
+    // Load authenticated data only after Clerk finishes loading.
     useEffect(() => {
-        if (user) {
+        if (!isAuthLoaded || !isUserLoaded) return;
+
+        if (isSignedIn && user) {
             fetchIsAdmin();
             fetchFavoriteMovies();
+        } else {
+            setIsAdmin(false);
+            setFavoriteMovies([]);
         }
-    }, [user]);
+    }, [
+        isAuthLoaded,
+        isUserLoaded,
+        isSignedIn,
+        user,
+        fetchIsAdmin,
+        fetchFavoriteMovies,
+    ]);
 
     const value = {
         axios,
@@ -241,7 +320,6 @@ export const AppProvider = ({ children }) => {
         fetchFavoriteMovies,
         image_base_url,
 
-        // Location data and functions
         selectedLocation,
         updateLocation,
         countries,
@@ -252,13 +330,11 @@ export const AppProvider = ({ children }) => {
         fetchCities,
     };
 
-   return (
-       <AppContext.Provider value={value}>
-        {children}
-
-       
-    </AppContext.Provider>
-);
-}
+    return (
+        <AppContext.Provider value={value}>
+            {children}
+        </AppContext.Provider>
+    );
+};
 
 export const useAppContext = () => useContext(AppContext);
