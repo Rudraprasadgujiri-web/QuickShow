@@ -10,12 +10,14 @@ import { protectAdmin } from "../middleware/auth.js";
 
 const showRouter = express.Router();
 
-// Public routes
+// Specific public routes
 showRouter.get("/now-playing", getNowPlayingMovies);
 showRouter.get("/all", getShows);
-showRouter.get("/:movieId", getShow);
 
 // Admin route
 showRouter.post("/add", protectAdmin, addShow);
+
+// Dynamic route — keep it last
+showRouter.get("/:movieId", getShow);
 
 export default showRouter;
