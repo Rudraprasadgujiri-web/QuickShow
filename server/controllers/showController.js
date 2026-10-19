@@ -1,4 +1,5 @@
 
+import mongoose from "mongoose";
 import Movie from "../models/Movie.js";
 import Show from "../models/Show.js";
 import { inngest } from "../inngest/index.js";
@@ -10,13 +11,15 @@ const REQUEST_TIMEOUT_MS = 15000;
 
 /**
  * Request data from TMDB using native fetch.
- * Returns { data } to preserve existing controller usage.
+ * Logs the underlying error to help diagnose network failures.
  */
 const tmdbGet = async (path, config = {}) => {
   const token = process.env.TMDB_API_KEY?.trim();
 
   if (!token) {
-    throw new Error("TMDB_API_KEY is missing from the server .env file.");
+    throw new Error(
+      "TMDB_API_KEY is missing from the server .env file."
+    );
   }
 
   const url = new URL(
@@ -59,6 +62,17 @@ const tmdbGet = async (path, config = {}) => {
     } catch (error) {
       lastError = error;
 
+      // Diagnostic logging: identify the actual failure.
+      console.error("\n--- TMDB Request Error ---");
+      console.error("URL:", url.toString());
+      console.error("Attempt:", `${attempt}/${MAX_RETRIES}`);
+      console.error("Error name:", error.name);
+      console.error("Error message:", error.message);
+      console.error("Cause code:", error.cause?.code);
+      console.error("Cause message:", error.cause?.message);
+      console.error("HTTP status:", error.status ?? "Unavailable");
+      console.error("--------------------------\n");
+
       const retryable =
         !error.status ||
         error.status === 429 ||
@@ -71,9 +85,7 @@ const tmdbGet = async (path, config = {}) => {
       const delay = RETRY_DELAY_MS * attempt;
 
       console.warn(
-        `TMDB request failed: ${path}. ` +
-          `Attempt ${attempt}/${MAX_RETRIES}. ` +
-          `Retrying in ${delay}ms. Error: ${error.message}`
+        `Retrying TMDB request ${path} in ${delay}ms...`
       );
 
       await new Promise((resolve) => setTimeout(resolve, delay));
@@ -84,12 +96,13 @@ const tmdbGet = async (path, config = {}) => {
 };
 
 /**
- * Send a consistent error response.
+ * Consistent API error response.
  */
 const sendError = (res, message, error) => {
   console.error(message, {
     message: error?.message,
     code: error?.code,
+    causeCode: error?.cause?.code,
     status: error?.status,
   });
 
@@ -99,8 +112,11 @@ const sendError = (res, message, error) => {
     status = 404;
   } else if (error?.status === 429) {
     status = 503;
-  } else if (error?.status === 401 || error?.status === 403) {
-    status = 502;
+  } else if (
+    error?.name === "CastError" ||
+    error?.name === "ValidationError"
+  ) {
+    status = 400;
   }
 
   return res.status(status).json({
@@ -113,8 +129,43 @@ const sendError = (res, message, error) => {
 };
 
 /**
+ * Map TMDB movie details to the existing Movie document shape.
+ */
+const mapMovieDetails = (details, extra = {}) => ({
+  _id: details.id,
+  title: details.title,
+  overview: details.overview,
+  poster_path: details.poster_path,
+  backdrop_path: details.backdrop_path,
+  genres: details.genres || [],
+  release_date: details.release_date,
+  original_language: details.original_language,
+  runtime: details.runtime,
+  vote_average: details.vote_average,
+  ...extra,
+});
+
+/**
+ * Fetch a TMDB movie and store it using the TMDB ID as _id.
+ */
+const getOrCreateTmdbMovie = async (tmdbId) => {
+  const response = await tmdbGet(`/movie/${tmdbId}`, {
+    params: { language: "en-US" },
+  });
+
+  const details = response.data;
+
+  let movie = await Movie.findById(details.id);
+
+  if (!movie) {
+    movie = await Movie.create(mapMovieDetails(details));
+  }
+
+  return movie;
+};
+
+/**
  * GET /api/show/now-playing
- * Fetch now-playing movies from TMDB in India.
  */
 export const getNowPlayingMovies = async (req, res) => {
   try {
@@ -131,9 +182,8 @@ export const getNowPlayingMovies = async (req, res) => {
       });
 
       const data = response.data;
-      const movies = data.results || [];
 
-      for (const movie of movies) {
+      for (const movie of data.results || []) {
         if (!seenIds.has(movie.id)) {
           seenIds.add(movie.id);
           allMovies.push(movie);
@@ -161,16 +211,6 @@ export const getNowPlayingMovies = async (req, res) => {
 
 /**
  * POST /api/show/add
- *
- * Expected body:
- * {
- *   movieId,
- *   showsInput,
- *   showPrice,
- *   city,
- *   theatre,
- *   language
- * }
  */
 export const addShow = async (req, res) => {
   try {
@@ -186,9 +226,7 @@ export const addShow = async (req, res) => {
     if (
       movieId === undefined ||
       movieId === null ||
-      String(movieId).trim() === "" ||
-      String(movieId) === "undefined" ||
-      String(movieId) === "null" ||
+      !/^\d+$/.test(String(movieId)) ||
       !Array.isArray(showsInput) ||
       showsInput.length === 0 ||
       showPrice === undefined ||
@@ -212,55 +250,7 @@ export const addShow = async (req, res) => {
       });
     }
 
-    let movie = await Movie.findById(movieId);
-
-    // If the movie is not in MongoDB, fetch it from TMDB.
-    if (!movie) {
-      const tmdbResponse = await tmdbGet(`/movie/${movieId}`, {
-        params: {
-          language: "en-US",
-        },
-      });
-
-      const details = tmdbResponse.data;
-      let credits = {};
-
-      try {
-        const creditsResponse = await tmdbGet(
-          `/movie/${movieId}/credits`,
-          {
-            params: {
-              language: "en-US",
-            },
-          }
-        );
-
-        credits = creditsResponse.data;
-      } catch (error) {
-        console.warn(
-          "Could not retrieve movie credits:",
-          error.message
-        );
-      }
-
-      movie = await Movie.create({
-        _id: movieId,
-        title: details.title,
-        overview: details.overview,
-        poster_path: details.poster_path,
-        backdrop_path: details.backdrop_path,
-        genres: details.genres || [],
-        release_date: details.release_date,
-        original_language: details.original_language,
-        runtime: details.runtime,
-        vote_average: details.vote_average,
-        cast: (credits.cast || []).slice(0, 10),
-        director: (credits.crew || []).find(
-          (member) => member.job === "Director"
-        ),
-      });
-    }
-
+    const movie = await getOrCreateTmdbMovie(String(movieId));
     const showDocuments = [];
 
     for (const item of showsInput) {
@@ -281,10 +271,7 @@ export const addShow = async (req, res) => {
       for (const time of item.time) {
         const showDateTime = new Date(`${dateTime}T${time}`);
 
-        if (
-          !time ||
-          Number.isNaN(showDateTime.getTime())
-        ) {
+        if (!time || Number.isNaN(showDateTime.getTime())) {
           return res.status(400).json({
             success: false,
             message: `Invalid show date or time: ${dateTime} ${time}`,
@@ -313,7 +300,6 @@ export const addShow = async (req, res) => {
 
     const createdShows = await Show.insertMany(showDocuments);
 
-    // Notify Inngest after the shows are saved.
     try {
       await inngest.send({
         name: "app/show.added",
@@ -343,7 +329,6 @@ export const addShow = async (req, res) => {
 
 /**
  * GET /api/show/all
- * Retrieve upcoming shows and their unique movies.
  */
 export const getShows = async (req, res) => {
   try {
@@ -376,7 +361,7 @@ export const getShows = async (req, res) => {
 
 /**
  * GET /api/show/:id
- * Retrieve movie details and upcoming showtimes.
+ * Supports MongoDB ObjectIds and numeric TMDB IDs.
  */
 export const getShow = async (req, res) => {
   try {
@@ -385,7 +370,9 @@ export const getShow = async (req, res) => {
     if (
       !id ||
       id === "undefined" ||
-      id === "null"
+      id === "null" ||
+      (!/^\d+$/.test(id) &&
+        !mongoose.isValidObjectId(id))
     ) {
       return res.status(400).json({
         success: false,
@@ -393,29 +380,20 @@ export const getShow = async (req, res) => {
       });
     }
 
-    let movie = await Movie.findById(id);
+    let movie = null;
 
-    // If the movie is not stored locally, fetch it from TMDB.
+    if (mongoose.isValidObjectId(id)) {
+      movie = await Movie.findById(id);
+    }
+
+    if (!movie && /^\d+$/.test(id)) {
+      movie = await getOrCreateTmdbMovie(id);
+    }
+
     if (!movie) {
-      const response = await tmdbGet(`/movie/${id}`, {
-        params: {
-          language: "en-US",
-        },
-      });
-
-      const details = response.data;
-
-      movie = await Movie.create({
-        _id: id,
-        title: details.title,
-        overview: details.overview,
-        poster_path: details.poster_path,
-        backdrop_path: details.backdrop_path,
-        genres: details.genres || [],
-        release_date: details.release_date,
-        original_language: details.original_language,
-        runtime: details.runtime,
-        vote_average: details.vote_average,
+      return res.status(404).json({
+        success: false,
+        message: "Movie not found.",
       });
     }
 
@@ -424,10 +402,67 @@ export const getShow = async (req, res) => {
       showDateTime: { $gte: new Date() },
     }).sort({ showDateTime: 1 });
 
+    let trailer = null;
+    let cast = [];
+
+    const tmdbId = /^\d+$/.test(id)
+      ? id
+      : String(movie._id);
+
+    if (/^\d+$/.test(tmdbId)) {
+      try {
+        const [videosResponse, creditsResponse] =
+          await Promise.all([
+            tmdbGet(`/movie/${tmdbId}/videos`, {
+              params: { language: "en-US" },
+            }),
+            tmdbGet(`/movie/${tmdbId}/credits`, {
+              params: { language: "en-US" },
+            }),
+          ]);
+
+        const videos = videosResponse.data.results || [];
+
+        trailer =
+          videos.find(
+            (video) =>
+              video.site === "YouTube" &&
+              video.type === "Trailer" &&
+              video.official
+          ) ||
+          videos.find(
+            (video) =>
+              video.site === "YouTube" &&
+              video.type === "Trailer"
+          ) ||
+          null;
+
+        cast = (creditsResponse.data.cast || [])
+          .slice(0, 12)
+          .map((person) => ({
+            id: person.id,
+            name: person.name,
+            profile_path: person.profile_path,
+          }));
+      } catch (error) {
+        console.warn(
+          "Could not load trailer or cast:",
+          error.message
+        );
+      }
+    }
+
     return res.status(200).json({
       success: true,
-      movie,
+      movie: {
+        ...movie.toObject(),
+        cast,
+      },
       shows,
+      dateTime: shows,
+      trailer: trailer
+        ? { key: trailer.key, name: trailer.name }
+        : null,
     });
   } catch (error) {
     return sendError(
