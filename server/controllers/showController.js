@@ -1,148 +1,177 @@
 
-import https from "node:https";
-import axios from "axios";
-
 import Movie from "../models/Movie.js";
 import Show from "../models/Show.js";
 import { inngest } from "../inngest/index.js";
 
-// ============================================
-// TMDB API CONFIGURATION
-// ============================================
+const TMDB_BASE_URL = "https://api.themoviedb.org/3";
+const MAX_RETRIES = 3;
+const RETRY_DELAY_MS = 1500;
+const REQUEST_TIMEOUT_MS = 15000;
 
-const tmdb = axios.create({
-  baseURL: "https://api.themoviedb.org/3",
-  timeout: 15000,
-  httpsAgent: new https.Agent({
-    keepAlive: false,
-    minVersion: "TLSv1.2",
-  }),
-  headers: {
-    accept: "application/json",
-    Connection: "close",
-  },
-});
-
-// ============================================
-// RETRY TEMPORARY TMDB NETWORK ERRORS
-// ============================================
-
-const sleep = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
-
-const tmdbGet = async (url, config = {}) => {
-  const token = process.env.TMDB_API_KEY;
+/**
+ * Request data from TMDB using native fetch.
+ * Returns { data } to preserve existing controller usage.
+ */
+const tmdbGet = async (path, config = {}) => {
+  const token = process.env.TMDB_API_KEY?.trim();
 
   if (!token) {
-    const error = new Error("TMDB_API_KEY is missing.");
-    error.code = "TMDB_API_KEY_MISSING";
-    throw error;
+    throw new Error("TMDB_API_KEY is missing from the server .env file.");
   }
 
-  for (let attempt = 1; attempt <= 4; attempt++) {
+  const url = new URL(
+    `${TMDB_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`
+  );
+
+  for (const [key, value] of Object.entries(config.params || {})) {
+    if (value !== undefined && value !== null) {
+      url.searchParams.set(key, String(value));
+    }
+  }
+
+  let lastError;
+
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
-      return await tmdb.get(url, {
-        ...config,
-        timeout: 30000,
+      const response = await fetch(url, {
+        method: "GET",
         headers: {
-          ...config.headers,
           Authorization: `Bearer ${token}`,
-          Connection: "close",
+          Accept: "application/json",
         },
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
-    } catch (error) {
-      const retryable =
-        [
-          "ECONNRESET",
-          "ETIMEDOUT",
-          "ECONNABORTED",
-          "EAI_AGAIN",
-          "EPIPE",
-        ].includes(error.code) ||
-        [429, 500, 502, 503, 504].includes(
-          error.response?.status
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        const error = new Error(
+          data.status_message ||
+            `TMDB request failed with HTTP ${response.status}.`
         );
 
-      if (!retryable || attempt === 4) {
+        error.status = response.status;
+        error.details = data;
         throw error;
       }
 
-      const delay = attempt * 2000;
+      return { data };
+    } catch (error) {
+      lastError = error;
+
+      const retryable =
+        !error.status ||
+        error.status === 429 ||
+        error.status >= 500;
+
+      if (!retryable || attempt === MAX_RETRIES) {
+        break;
+      }
+
+      const delay = RETRY_DELAY_MS * attempt;
 
       console.warn(
-        `TMDB request failed: ${url}. ` +
-          `Attempt ${attempt}/4. Retrying in ${delay}ms.`
+        `TMDB request failed: ${path}. ` +
+          `Attempt ${attempt}/${MAX_RETRIES}. ` +
+          `Retrying in ${delay}ms. Error: ${error.message}`
       );
 
-      await sleep(delay);
+      await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
+
+  throw lastError || new Error("TMDB request failed.");
 };
 
-// ============================================
-// COMMON ERROR HANDLER
-// ============================================
-
-const sendError = (res, error, fallbackMessage) => {
-  console.error(fallbackMessage, {
-    message: error.message,
-    code: error.code,
-    status: error.response?.status,
-    url: error.config?.url,
-    details: error.response?.data,
+/**
+ * Send a consistent error response.
+ */
+const sendError = (res, message, error) => {
+  console.error(message, {
+    message: error?.message,
+    code: error?.code,
+    status: error?.status,
   });
 
-  if (error.code === "TMDB_API_KEY_MISSING") {
-    return res.status(500).json({
-      success: false,
-      message:
-        "TMDB API token is missing from the server environment.",
-    });
+  let status = 502;
+
+  if (error?.status === 404) {
+    status = 404;
+  } else if (error?.status === 429) {
+    status = 503;
+  } else if (error?.status === 401 || error?.status === 403) {
+    status = 502;
   }
 
-  return res.status(error.response?.status || 500).json({
+  return res.status(status).json({
     success: false,
-    message:
-      error.response?.data?.status_message ||
-      error.response?.data?.message ||
-      fallbackMessage,
+    message,
+    ...(process.env.NODE_ENV === "development" && {
+      details: error?.message,
+    }),
   });
 };
 
-// ============================================
-// GET NOW-PLAYING MOVIES
-// ============================================
-
+/**
+ * GET /api/show/now-playing
+ * Fetch now-playing movies from TMDB in India.
+ */
 export const getNowPlayingMovies = async (req, res) => {
   try {
-    const movies = [];
+    const allMovies = [];
+    const seenIds = new Set();
 
     for (let page = 1; page <= 3; page++) {
       const response = await tmdbGet("/movie/now_playing", {
-        params: { page },
+        params: {
+          language: "en-US",
+          region: "IN",
+          page,
+        },
       });
 
-      movies.push(...response.data.results);
+      const data = response.data;
+      const movies = data.results || [];
+
+      for (const movie of movies) {
+        if (!seenIds.has(movie.id)) {
+          seenIds.add(movie.id);
+          allMovies.push(movie);
+        }
+      }
+
+      if (page >= (data.total_pages || 1)) {
+        break;
+      }
     }
 
-    return res.json({
+    return res.status(200).json({
       success: true,
-      count: movies.length,
-      movies,
+      count: allMovies.length,
+      movies: allMovies,
     });
   } catch (error) {
     return sendError(
       res,
-      error,
-      "Failed to fetch now-playing movies."
+      "Failed to fetch now-playing movies.",
+      error
     );
   }
 };
 
-// ============================================
-// ADD A NEW SHOW
-// ============================================
-
+/**
+ * POST /api/show/add
+ *
+ * Expected body:
+ * {
+ *   movieId,
+ *   showsInput,
+ *   showPrice,
+ *   city,
+ *   theatre,
+ *   language
+ * }
+ */
 export const addShow = async (req, res) => {
   try {
     const {
@@ -155,144 +184,117 @@ export const addShow = async (req, res) => {
     } = req.body;
 
     if (
-      movieId == null ||
+      movieId === undefined ||
+      movieId === null ||
       String(movieId).trim() === "" ||
+      String(movieId) === "undefined" ||
+      String(movieId) === "null" ||
       !Array.isArray(showsInput) ||
       showsInput.length === 0 ||
-      showPrice == null ||
-      !Number.isFinite(Number(showPrice)) ||
-      Number(showPrice) <= 0 ||
-      typeof city !== "string" ||
-      !city.trim() ||
-      typeof theatre !== "string" ||
-      !theatre.trim() ||
-      typeof language !== "string" ||
-      !language.trim()
+      showPrice === undefined ||
+      !city?.trim() ||
+      !theatre?.trim() ||
+      !language?.trim()
     ) {
       return res.status(400).json({
         success: false,
         message:
-          "A movie, show timings, positive ticket price, city, theatre, and language are required.",
+          "Please provide a valid movieId, showtimes, showPrice, city, theatre, and language.",
       });
     }
 
-    for (const show of showsInput) {
+    const price = Number(showPrice);
+
+    if (!Number.isFinite(price) || price < 0) {
+      return res.status(400).json({
+        success: false,
+        message: "showPrice must be a valid non-negative number.",
+      });
+    }
+
+    let movie = await Movie.findById(movieId);
+
+    // If the movie is not in MongoDB, fetch it from TMDB.
+    if (!movie) {
+      const tmdbResponse = await tmdbGet(`/movie/${movieId}`, {
+        params: {
+          language: "en-US",
+        },
+      });
+
+      const details = tmdbResponse.data;
+      let credits = {};
+
+      try {
+        const creditsResponse = await tmdbGet(
+          `/movie/${movieId}/credits`,
+          {
+            params: {
+              language: "en-US",
+            },
+          }
+        );
+
+        credits = creditsResponse.data;
+      } catch (error) {
+        console.warn(
+          "Could not retrieve movie credits:",
+          error.message
+        );
+      }
+
+      movie = await Movie.create({
+        _id: movieId,
+        title: details.title,
+        overview: details.overview,
+        poster_path: details.poster_path,
+        backdrop_path: details.backdrop_path,
+        genres: details.genres || [],
+        release_date: details.release_date,
+        original_language: details.original_language,
+        runtime: details.runtime,
+        vote_average: details.vote_average,
+        cast: (credits.cast || []).slice(0, 10),
+        director: (credits.crew || []).find(
+          (member) => member.job === "Director"
+        ),
+      });
+    }
+
+    const showDocuments = [];
+
+    for (const item of showsInput) {
+      const dateTime = item.showDateTime || item.dateTime;
+
       if (
-        !show.date ||
-        !Array.isArray(show.times) ||
-        show.times.length === 0
+        !dateTime ||
+        !Array.isArray(item.time) ||
+        item.time.length === 0
       ) {
         return res.status(400).json({
           success: false,
           message:
-            "Each selected date must have at least one showtime.",
+            "Each showtime entry must contain a date and a non-empty time array.",
         });
       }
 
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(show.date)) {
-        return res.status(400).json({
-          success: false,
-          message: `Invalid date: ${show.date}`,
-        });
-      }
+      for (const time of item.time) {
+        const showDateTime = new Date(`${dateTime}T${time}`);
 
-      for (const time of show.times) {
         if (
-          typeof time !== "string" ||
-          !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+          !time ||
+          Number.isNaN(showDateTime.getTime())
         ) {
           return res.status(400).json({
             success: false,
-            message: `Invalid showtime: ${time}`,
-          });
-        }
-      }
-    }
-
-    console.log("Add show: finding movie", movieId);
-
-    const normalizedMovieId = String(movieId).trim();
-
-    let movie = await Movie.findById(normalizedMovieId);
-
-    // Restore an existing movie if it was previously unlisted.
-    if (movie && movie.isListed === false) {
-      movie.isListed = true;
-      await movie.save();
-    }
-
-    // Fetch and store movie details if not in MongoDB.
-    if (!movie) {
-      if (!process.env.TMDB_API_KEY) {
-        return res.status(500).json({
-          success: false,
-          message:
-            "TMDB API token is missing from the server environment.",
-        });
-      }
-
-      console.log(
-        "Add show: fetching movie details from TMDB"
-      );
-
-      const [detailsResponse, creditsResponse] =
-        await Promise.all([
-          tmdbGet(`/movie/${normalizedMovieId}`),
-          tmdbGet(`/movie/${normalizedMovieId}/credits`),
-        ]);
-
-      const data = detailsResponse.data;
-
-      movie = await Movie.create({
-        _id: String(data.id),
-        title: data.title || data.original_title || "Untitled Movie",
-        overview: data.overview || "",
-        poster_path: data.poster_path || "",
-        backdrop_path: data.backdrop_path || "",
-        genres: data.genres || [],
-        casts: creditsResponse.data.cast || [],
-        release_date: data.release_date || "",
-        original_language: data.original_language || "",
-        tagline: data.tagline || "",
-        vote_average: Number(data.vote_average) || 0,
-        runtime: Number(data.runtime) || 0,
-        isListed: true,
-      });
-    }
-
-    const now = new Date();
-    const showsToCreate = [];
-
-    for (const show of showsInput) {
-      for (const time of show.times) {
-        const showDateTime = new Date(
-          `${show.date}T${time}:00`
-        );
-
-        if (
-          Number.isNaN(showDateTime.getTime()) ||
-          showDateTime.toISOString().slice(0, 10) !==
-            show.date
-        ) {
-          return res.status(400).json({
-            success: false,
-            message:
-              `Invalid date or time: ${show.date} ${time}`,
+            message: `Invalid show date or time: ${dateTime} ${time}`,
           });
         }
 
-        if (showDateTime <= now) {
-          return res.status(400).json({
-            success: false,
-            message:
-              `Showtime must be in the future: ${show.date} ${time}`,
-          });
-        }
-
-        showsToCreate.push({
+        showDocuments.push({
           movie: movie._id,
           showDateTime,
-          showPrice: Number(showPrice),
+          showPrice: price,
           city: city.trim(),
           theatre: theatre.trim(),
           language: language.trim(),
@@ -302,62 +304,47 @@ export const addShow = async (req, res) => {
       }
     }
 
-    if (showsToCreate.length === 0) {
+    if (showDocuments.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Please select at least one showtime.",
+        message: "No valid showtimes were provided.",
       });
     }
 
-    console.log("Add show: saving shows to MongoDB");
+    const createdShows = await Show.insertMany(showDocuments);
 
-    const savedShows = await Show.insertMany(showsToCreate);
-
-    console.log(
-      `Add show: saved ${savedShows.length} show(s)`
-    );
-
-    // Keep the shows saved even if the notification fails.
+    // Notify Inngest after the shows are saved.
     try {
-      console.log("Add show: sending Inngest event");
-
       await inngest.send({
         name: "app/show.added",
         data: {
-          movieTitle: movie.title,
+          showIds: createdShows.map((show) =>
+            show._id.toString()
+          ),
         },
       });
-
-      console.log("Add show: Inngest event sent");
-    } catch (inngestError) {
+    } catch (error) {
       console.error(
-        "Inngest event failed after shows were saved:",
-        {
-          message: inngestError.message,
-          code: inngestError.code,
-          status: inngestError.status,
-        }
+        "Inngest notification failed:",
+        error.message
       );
     }
 
     return res.status(201).json({
       success: true,
       message: "Shows added successfully.",
-      count: savedShows.length,
+      count: createdShows.length,
+      shows: createdShows,
     });
   } catch (error) {
-    return sendError(
-      res,
-      error,
-      "Unable to add show."
-    );
+    return sendError(res, "Failed to add shows.", error);
   }
 };
 
-// ============================================
-// GET CUSTOMER MOVIES WITH UPCOMING SHOWS
-// ============================================
-
+/**
+ * GET /api/show/all
+ * Retrieve upcoming shows and their unique movies.
+ */
 export const getShows = async (req, res) => {
   try {
     const shows = await Show.find({
@@ -368,181 +355,85 @@ export const getShows = async (req, res) => {
 
     const uniqueMovies = new Map();
 
-    shows.forEach((show) => {
-      // Treat old records without isListed as listed.
-      // Hide movies explicitly removed by the admin.
-      if (
-        show.movie &&
-        show.movie.isListed !== false
-      ) {
+    for (const show of shows) {
+      if (show.movie) {
         uniqueMovies.set(
-          String(show.movie._id),
+          show.movie._id.toString(),
           show.movie
         );
       }
-    });
+    }
 
-    return res.json({
+    return res.status(200).json({
       success: true,
-      shows: Array.from(uniqueMovies.values()),
+      shows,
+      movies: Array.from(uniqueMovies.values()),
     });
   } catch (error) {
-    return sendError(
-      res,
-      error,
-      "Unable to fetch shows."
-    );
+    return sendError(res, "Failed to fetch shows.", error);
   }
 };
 
-// ============================================
-// GET MOVIE DETAILS, SHOWTIMES AND TRAILER
-// ============================================
-
+/**
+ * GET /api/show/:id
+ * Retrieve movie details and upcoming showtimes.
+ */
 export const getShow = async (req, res) => {
   try {
-    const { movieId } = req.params;
+    const { id } = req.params;
 
-    let movie = await Movie.findById(movieId);
-
-    // Do not serve a removed movie's details through
-    // the customer-facing movie details endpoint.
-    if (movie && movie.isListed === false) {
-      return res.status(404).json({
+    if (
+      !id ||
+      id === "undefined" ||
+      id === "null"
+    ) {
+      return res.status(400).json({
         success: false,
-        message: "This movie is no longer available.",
+        message: "A valid movie ID is required.",
       });
     }
 
+    let movie = await Movie.findById(id);
+
+    // If the movie is not stored locally, fetch it from TMDB.
     if (!movie) {
-      if (!process.env.TMDB_API_KEY) {
-        return res.status(500).json({
-          success: false,
-          message:
-            "TMDB API token is missing from the server environment.",
-        });
-      }
+      const response = await tmdbGet(`/movie/${id}`, {
+        params: {
+          language: "en-US",
+        },
+      });
 
-      try {
-        const [detailsResponse, creditsResponse] =
-          await Promise.all([
-            tmdbGet(`/movie/${movieId}`),
-            tmdbGet(`/movie/${movieId}/credits`),
-          ]);
+      const details = response.data;
 
-        const data = detailsResponse.data;
-
-        movie = {
-          _id: String(data.id),
-          title: data.title || data.original_title || "Untitled Movie",
-          overview: data.overview || "",
-          poster_path: data.poster_path || "",
-          backdrop_path: data.backdrop_path || "",
-          genres: data.genres || [],
-          casts: creditsResponse.data.cast || [],
-          release_date: data.release_date || "",
-          original_language: data.original_language || "",
-          tagline: data.tagline || "",
-          vote_average: Number(data.vote_average) || 0,
-          runtime: Number(data.runtime) || 0,
-        };
-      } catch (tmdbError) {
-        console.error("TMDB movie details error:", {
-          message: tmdbError.message,
-          code: tmdbError.code,
-          status: tmdbError.response?.status,
-          url: tmdbError.config?.url,
-        });
-
-        return res
-          .status(
-            tmdbError.response?.status === 404
-              ? 404
-              : 502
-          )
-          .json({
-            success: false,
-            message:
-              tmdbError.response?.status === 404
-                ? "Movie not found on TMDB."
-                : "Unable to fetch movie details from TMDB.",
-          });
-      }
+      movie = await Movie.create({
+        _id: id,
+        title: details.title,
+        overview: details.overview,
+        poster_path: details.poster_path,
+        backdrop_path: details.backdrop_path,
+        genres: details.genres || [],
+        release_date: details.release_date,
+        original_language: details.original_language,
+        runtime: details.runtime,
+        vote_average: details.vote_average,
+      });
     }
 
-    // Get upcoming showtimes for this movie.
     const shows = await Show.find({
-      movie: movieId,
+      movie: movie._id,
       showDateTime: { $gte: new Date() },
     }).sort({ showDateTime: 1 });
 
-    const dateTime = {};
-
-    shows.forEach((show) => {
-      const date = show.showDateTime
-        .toISOString()
-        .split("T")[0];
-
-      if (!dateTime[date]) {
-        dateTime[date] = [];
-      }
-
-      dateTime[date].push({
-        time: show.showDateTime,
-        showId: show._id,
-        city: show.city || "",
-        theatre: show.theatre || "",
-        language: show.language || "",
-        showPrice: show.showPrice,
-      });
-    });
-
-    // Fetch trailer without failing the movie details page
-    // if TMDB has no trailer or the request fails.
-    let trailer = null;
-
-    try {
-      const { data } = await tmdbGet(
-        `/movie/${movieId}/videos`
-      );
-
-      trailer =
-        data.results?.find(
-          (video) =>
-            video.site === "YouTube" &&
-            video.type === "Trailer" &&
-            video.official === true
-        ) ||
-        data.results?.find(
-          (video) =>
-            video.site === "YouTube" &&
-            video.type === "Trailer"
-        ) ||
-        null;
-    } catch (error) {
-      console.error("Trailer fetch error:", {
-        message: error.message,
-        code: error.code,
-        url: error.config?.url,
-      });
-    }
-
-    return res.json({
+    return res.status(200).json({
       success: true,
       movie,
-      dateTime,
-      trailer: trailer
-        ? {
-            key: trailer.key,
-            name: trailer.name,
-          }
-        : null,
+      shows,
     });
   } catch (error) {
     return sendError(
       res,
-      error,
-      "Unable to fetch movie details."
+      "Failed to fetch show details.",
+      error
     );
   }
 };
