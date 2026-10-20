@@ -1,54 +1,50 @@
 
-import React, { useEffect, useState } from 'react';
-import Loading from '../../components/Loading';
-import Title from '../../components/admin/Title';
+import React, { useEffect, useState } from "react";
+import Loading from "../../components/Loading";
+import Title from "../../components/admin/Title";
 import {
     CheckIcon,
     DeleteIcon,
     StarIcon,
     Languages,
-} from 'lucide-react';
-import { kConverter } from '../../lib/kConverter';
-import { useAppContext } from '../../context/AppContext';
-import toast from 'react-hot-toast';
+} from "lucide-react";
+import { kConverter } from "../../lib/kConverter";
+import { useAppContext } from "../../context/AppContext";
+import toast from "react-hot-toast";
 
 const LANGUAGES = [
-    'Hindi',
-    'English',
-    'Marathi',
-    'Tamil',
-    'Telugu',
-    'Malayalam',
-    'Kannada',
-    'Other',
+    "Hindi",
+    "English",
+    "Marathi",
+    "Tamil",
+    "Telugu",
+    "Malayalam",
+    "Kannada",
+    "Bengali",
+    "Punjabi",
+    "Gujarati",
+    "Other",
 ];
 
 const AddShows = () => {
     const { axios, getToken, user, image_base_url } = useAppContext();
 
-    const currency = import.meta.env.VITE_CURRENCY || '₹';
+    const currency = import.meta.env.VITE_CURRENCY || "₹";
 
     const [nowPlayingMovies, setNowPlayingMovies] = useState([]);
     const [selectedMovie, setSelectedMovie] = useState(null);
     const [dateTimeSelection, setDateTimeSelection] = useState({});
-    const [dateTimeInput, setDateTimeInput] = useState('');
-    const [showPrice, setShowPrice] = useState('');
-    const [city, setCity] = useState('');
-    const [theatre, setTheatre] = useState('');
-    const [selectedLanguages, setSelectedLanguages] = useState(['Hindi']);
-    const [customLanguage, setCustomLanguage] = useState('');
+    const [dateTimeInput, setDateTimeInput] = useState("");
+    const [showPrice, setShowPrice] = useState("");
+    const [city, setCity] = useState("");
+    const [theatre, setTheatre] = useState("");
+    const [selectedLanguages, setSelectedLanguages] = useState(["Hindi"]);
+    const [customLanguage, setCustomLanguage] = useState("");
     const [addingShow, setAddingShow] = useState(false);
     const [loadingMovies, setLoadingMovies] = useState(true);
+    const [loadError, setLoadError] = useState("");
 
-    const toggleLanguage = (lang) => {
-        setSelectedLanguages((previous) =>
-            previous.includes(lang)
-                ? previous.filter((item) => item !== lang)
-                : [...previous, lang]
-        );
-    };
-
-    // Fetch available movies.
+    // Fetch movies from the backend.
     useEffect(() => {
         let cancelled = false;
 
@@ -60,49 +56,52 @@ const AddShows = () => {
             }
 
             setLoadingMovies(true);
+            setLoadError("");
 
             try {
                 const token = await getToken();
 
                 if (!token) {
-                    throw new Error('Please log in again.');
+                    throw new Error("Please log in again.");
                 }
 
-                const { data } = await axios.get('/api/show/now-playing', {
+                const { data } = await axios.get("/api/show/now-playing", {
                     headers: {
                         Authorization: `Bearer ${token}`,
                     },
                 });
 
-                if (cancelled) return;
-
-                if (!data.success) {
+                if (!data?.success) {
                     throw new Error(
-                        data.message || 'Unable to load movies.'
+                        data?.message || "Unable to load movies."
                     );
                 }
 
                 const uniqueMovies = Array.from(
                     new Map(
                         (data.movies || [])
-                            .filter((movie) => movie.id != null)
-                            .map((movie) => [movie.id, movie])
+                            .filter((movie) => movie?.id != null)
+                            .map((movie) => [String(movie.id), movie])
                     ).values()
                 );
 
-                setNowPlayingMovies(uniqueMovies);
-            } catch (error) {
                 if (!cancelled) {
-                    console.error(
-                        'Fetch movies failed:',
-                        error.response?.data || error.message
-                    );
+                    setNowPlayingMovies(uniqueMovies);
+                }
+            } catch (error) {
+                console.error(
+                    "Fetch movies failed:",
+                    error.response?.data || error.message
+                );
 
-                    toast.error(
+                if (!cancelled) {
+                    const message =
                         error.response?.data?.message ||
                         error.message ||
-                        'Unable to load movies.'
-                    );
+                        "Unable to load movies.";
+
+                    setLoadError(message);
+                    toast.error(message);
                 }
             } finally {
                 if (!cancelled) {
@@ -118,40 +117,78 @@ const AddShows = () => {
         };
     }, [user, axios, getToken]);
 
-    // Add a date and time to the selection.
+    // Toggle a language on or off.
+    const toggleLanguage = (language) => {
+        setSelectedLanguages((previous) =>
+            previous.includes(language)
+                ? previous.filter((item) => item !== language)
+                : [...previous, language]
+        );
+    };
+
+    // Add one future date/time.
     const handleDateTimeAdd = () => {
         if (!dateTimeInput) {
-            toast.error('Please select a date and time.');
+            toast.error("Please select a date and time.");
             return;
         }
 
-        const [date, time] = dateTimeInput.split('T');
+        const [date, time] = dateTimeInput.split("T");
 
-        if (!date || !time) {
-            toast.error('Invalid date or time.');
+        if (
+            !date ||
+            !time ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+            !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+        ) {
+            toast.error("Please select a valid date and time.");
             return;
         }
 
-        if (new Date(dateTimeInput) <= new Date()) {
-            toast.error('Please select a future date and time.');
+        const [year, month, day] = date.split("-").map(Number);
+        const calendarDate = new Date(Date.UTC(year, month - 1, day));
+
+        if (
+            calendarDate.getUTCFullYear() !== year ||
+            calendarDate.getUTCMonth() !== month - 1 ||
+            calendarDate.getUTCDate() !== day
+        ) {
+            toast.error("Please select a valid calendar date.");
             return;
         }
 
-        setDateTimeSelection((previous) => {
-            const existingTimes = previous[date] || [];
+        const selectedDateTime = new Date(`${date}T${time}:00`);
 
-            if (existingTimes.includes(time)) {
-                toast.error('This time has already been selected.');
-                return previous;
+        if (
+            Number.isNaN(selectedDateTime.getTime()) ||
+            selectedDateTime <= new Date()
+        ) {
+            toast.error("Please select a future date and time.");
+            return;
+        }
+
+        if (Object.keys(dateTimeSelection).length > 0) {
+            const alreadyScheduled = Object.values(dateTimeSelection)
+                .flat()
+                .length;
+
+            if (alreadyScheduled >= 100) {
+                toast.error("You can add up to 100 showtimes at once.");
+                return;
             }
+        }
 
-            return {
-                ...previous,
-                [date]: [...existingTimes, time].sort(),
-            };
-        });
+        if ((dateTimeSelection[date] || []).includes(time)) {
+            toast.error("This time has already been selected.");
+            return;
+        }
 
-        setDateTimeInput('');
+        setDateTimeSelection((previous) => ({
+            ...previous,
+            [date]: [...(previous[date] || []), time].sort(),
+        }));
+
+        setDateTimeInput("");
     };
 
     // Remove a selected time.
@@ -162,8 +199,9 @@ const AddShows = () => {
             );
 
             if (remainingTimes.length === 0) {
-                const { [date]: removedDate, ...remainingDates } = previous;
-                return remainingDates;
+                const updated = { ...previous };
+                delete updated[date];
+                return updated;
             }
 
             return {
@@ -173,7 +211,7 @@ const AddShows = () => {
         });
     };
 
-    // Validate and submit shows for every selected language.
+    // Validate the form and submit the showtimes.
     const handleSubmit = async () => {
         if (addingShow) return;
 
@@ -182,58 +220,59 @@ const AddShows = () => {
         const finalLanguages = [
             ...new Set(
                 selectedLanguages
-                    .map((lang) =>
-                        lang === 'Other'
+                    .map((language) =>
+                        language === "Other"
                             ? customLanguage.trim()
-                            : lang.trim()
+                            : language.trim()
                     )
                     .filter(Boolean)
             ),
         ];
 
+        // Required field validation.
         if (selectedMovie === null || selectedMovie === undefined) {
-            toast.error('Please select a movie.');
+            toast.error("Please select a movie.");
             return;
         }
 
         if (!city.trim()) {
-            toast.error('Please enter a city.');
+            toast.error("Please enter a city.");
             return;
         }
 
         if (!theatre.trim()) {
-            toast.error('Please enter a theatre name.');
+            toast.error("Please enter a theatre name.");
             return;
         }
 
         if (finalLanguages.length === 0) {
-            toast.error('Please select at least one language.');
+            toast.error("Please select at least one language.");
             return;
         }
 
         if (
-            selectedLanguages.includes('Other') &&
+            selectedLanguages.includes("Other") &&
             !customLanguage.trim()
         ) {
-            toast.error('Please enter the custom language name.');
+            toast.error("Please enter the custom language name.");
             return;
         }
 
-        if (finalLanguages.some((lang) => lang.length > 50)) {
-            toast.error('Language names cannot exceed 50 characters.');
+        if (finalLanguages.some((language) => language.length > 50)) {
+            toast.error("Language names cannot exceed 50 characters.");
             return;
         }
 
         if (
-            showPrice.trim() === '' ||
+            showPrice.trim() === "" ||
             !Number.isFinite(price) ||
             price <= 0
         ) {
-            toast.error('Please enter a valid ticket price.');
+            toast.error("Please enter a valid ticket price.");
             return;
         }
 
-        // Backend showtime structure: { date, time: [...] }.
+        // The backend accepts { date, time: [...] }.
         const showsInput = Object.entries(dateTimeSelection)
             .filter(
                 ([date, times]) =>
@@ -250,29 +289,49 @@ const AddShows = () => {
             showsInput.length === 0 ||
             showsInput.some(
                 (show) =>
-                    !show.date ||
+                    !/^\d{4}-\d{2}-\d{2}$/.test(show.date) ||
                     !Array.isArray(show.time) ||
                     show.time.length === 0 ||
-                    show.time.some((time) => !time)
+                    show.time.some(
+                        (time) =>
+                            !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+                    )
             )
         ) {
-            toast.error('Please select at least one valid showtime.');
+            toast.error("Please select at least one valid showtime.");
             return;
         }
 
-        try {
-            setAddingShow(true);
+        // Confirm that all selected date/time entries are in the future.
+        const hasPastShowtime = showsInput.some(({ date, time }) =>
+            time.some(
+                (item) => new Date(`${date}T${item}:00`) <= new Date()
+            )
+        );
 
+        if (hasPastShowtime) {
+            toast.error(
+                "One or more showtimes are in the past. Please remove them."
+            );
+            return;
+        }
+
+        setAddingShow(true);
+
+        try {
             const token = await getToken();
 
             if (!token) {
-                toast.error('Your session has expired. Please log in again.');
+                toast.error(
+                    "Your session has expired. Please log in again."
+                );
                 return;
             }
 
+            // Send one request for each language.
             for (const selectedLanguage of finalLanguages) {
                 const payload = {
-                    movieId: selectedMovie,
+                    movieId: Number(selectedMovie),
                     showsInput,
                     showPrice: price,
                     city: city.trim(),
@@ -280,27 +339,26 @@ const AddShows = () => {
                     language: selectedLanguage,
                 };
 
-                // Log the exact JSON structure sent to the backend.
                 console.log(
-                    'Submitting show payload:',
+                    "Submitting show payload:",
                     JSON.stringify(payload, null, 2)
                 );
 
                 const { data } = await axios.post(
-                    '/api/show/add',
+                    "/api/show/add",
                     payload,
                     {
                         headers: {
                             Authorization: `Bearer ${token}`,
-                            'Content-Type': 'application/json',
+                            "Content-Type": "application/json",
                         },
                     }
                 );
 
-                if (!data.success) {
+                if (!data?.success) {
                     throw new Error(
-                        data.message ||
-                        `Failed to add shows for ${selectedLanguage}.`
+                        data?.message ||
+                            `Failed to add shows for ${selectedLanguage}.`
                     );
                 }
             }
@@ -309,21 +367,22 @@ const AddShows = () => {
                 `Shows added successfully for ${finalLanguages.length} language(s).`
             );
 
+            // Clear the schedule after successful submission.
             setDateTimeSelection({});
-            setDateTimeInput('');
-            setShowPrice('');
-            setSelectedLanguages(['Hindi']);
-            setCustomLanguage('');
+            setDateTimeInput("");
+            setShowPrice("");
+            setSelectedLanguages(["Hindi"]);
+            setCustomLanguage("");
         } catch (error) {
             console.error(
-                'Add show request failed:',
+                "Add show request failed:",
                 error.response?.data || error.message
             );
 
             toast.error(
                 error.response?.data?.message ||
-                error.message ||
-                'Unable to add shows. Check the backend logs.'
+                    error.message ||
+                    "Unable to add shows. Check the backend logs."
             );
         } finally {
             setAddingShow(false);
@@ -334,14 +393,25 @@ const AddShows = () => {
         return <Loading />;
     }
 
+    if (!user) {
+        return (
+            <div className="p-6">
+                <Title text1="Add" text2="Shows" />
+                <p className="mt-6 text-gray-400">
+                    Please sign in to load movies and schedule shows.
+                </p>
+            </div>
+        );
+    }
+
     if (nowPlayingMovies.length === 0) {
         return (
             <div className="p-6">
                 <Title text1="Add" text2="Shows" />
 
                 <p className="mt-6 text-gray-400">
-                    No movies are available right now. Please check the
-                    server connection and try again.
+                    {loadError ||
+                        "No movies are available right now. Please check the server connection and try again."}
                 </p>
 
                 <button
@@ -370,13 +440,13 @@ const AddShows = () => {
                         <button
                             type="button"
                             key={movie.id}
-                            aria-pressed={selectedMovie === movie.id}
+                            aria-pressed={String(selectedMovie) === String(movie.id)}
                             onClick={() => setSelectedMovie(movie.id)}
                             className={`relative w-36 shrink-0 text-left transition duration-300 hover:-translate-y-1 sm:w-40 ${
                                 selectedMovie !== null &&
-                                selectedMovie !== movie.id
-                                    ? 'opacity-50'
-                                    : ''
+                                String(selectedMovie) !== String(movie.id)
+                                    ? "opacity-50"
+                                    : ""
                             }`}
                         >
                             <div className="relative overflow-hidden rounded-lg">
@@ -384,13 +454,14 @@ const AddShows = () => {
                                     src={
                                         movie.poster_path
                                             ? `${image_base_url}${movie.poster_path}`
-                                            : 'https://placehold.co/300x450?text=No+Poster'
+                                            : "https://placehold.co/300x450?text=No+Poster"
                                     }
-                                    alt={movie.title || 'Movie poster'}
+                                    alt={movie.title || "Movie poster"}
+                                    loading="lazy"
                                     className={`aspect-[2/3] w-full rounded-lg object-cover brightness-90 ${
-                                        selectedMovie === movie.id
-                                            ? 'ring-2 ring-primary'
-                                            : ''
+                                        String(selectedMovie) === String(movie.id)
+                                            ? "ring-2 ring-primary"
+                                            : ""
                                     }`}
                                 />
 
@@ -407,7 +478,7 @@ const AddShows = () => {
                                     </span>
                                 </div>
 
-                                {selectedMovie === movie.id && (
+                                {String(selectedMovie) === String(movie.id) && (
                                     <div className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full bg-primary shadow-lg">
                                         <CheckIcon className="h-4 w-4 text-white" />
                                     </div>
@@ -420,7 +491,7 @@ const AddShows = () => {
 
                             <p className="text-sm text-gray-400">
                                 {movie.release_date ||
-                                    'Release date unavailable'}
+                                    "Release date unavailable"}
                             </p>
                         </button>
                     ))}
@@ -468,7 +539,7 @@ const AddShows = () => {
                 />
             </div>
 
-            {/* Language selection */}
+            {/* Languages */}
             <div className="mt-8 max-w-3xl">
                 <div className="mb-4">
                     <label className="block text-base font-semibold">
@@ -481,19 +552,20 @@ const AddShows = () => {
                 </div>
 
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                    {LANGUAGES.map((lang) => {
-                        const isSelected = selectedLanguages.includes(lang);
+                    {LANGUAGES.map((language) => {
+                        const isSelected =
+                            selectedLanguages.includes(language);
 
                         return (
                             <button
-                                key={lang}
+                                key={language}
                                 type="button"
                                 aria-pressed={isSelected}
-                                onClick={() => toggleLanguage(lang)}
+                                onClick={() => toggleLanguage(language)}
                                 className={`flex min-h-12 items-center justify-center gap-2 rounded-xl border px-3 py-3 text-sm font-medium transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-primary/60 ${
                                     isSelected
-                                        ? 'border-primary bg-primary text-white shadow-lg shadow-primary/20'
-                                        : 'border-gray-700 bg-white/[0.03] text-gray-300 hover:border-primary/70 hover:bg-primary/10 hover:text-white'
+                                        ? "border-primary bg-primary text-white shadow-lg shadow-primary/20"
+                                        : "border-gray-700 bg-white/[0.03] text-gray-300 hover:border-primary/70 hover:bg-primary/10 hover:text-white"
                                 }`}
                             >
                                 {isSelected ? (
@@ -501,13 +573,13 @@ const AddShows = () => {
                                 ) : (
                                     <Languages className="h-4 w-4 shrink-0 opacity-70" />
                                 )}
-                                <span>{lang}</span>
+                                <span>{language}</span>
                             </button>
                         );
                     })}
                 </div>
 
-                {selectedLanguages.includes('Other') && (
+                {selectedLanguages.includes("Other") && (
                     <div className="mt-4 max-w-xl">
                         <label
                             htmlFor="custom-show-language"
@@ -537,15 +609,15 @@ const AddShows = () => {
 
                     <p className="mt-1 font-semibold text-primary">
                         {selectedLanguages.length === 0
-                            ? 'None selected'
+                            ? "None selected"
                             : selectedLanguages
-                                  .map((lang) =>
-                                      lang === 'Other'
+                                  .map((language) =>
+                                      language === "Other"
                                           ? customLanguage.trim() ||
-                                            'Enter a language'
-                                          : lang
+                                            "Enter a language"
+                                          : language
                                   )
-                                  .join(', ')}
+                                  .join(", ")}
                     </p>
                 </div>
             </div>
@@ -579,7 +651,7 @@ const AddShows = () => {
                 </div>
             </div>
 
-            {/* Date and time selection */}
+            {/* Date and time */}
             <div className="mt-8">
                 <label
                     htmlFor="show-datetime"
@@ -609,14 +681,19 @@ const AddShows = () => {
                 </div>
             </div>
 
-            {/* Selected dates and times */}
+            {/* Selected showtimes */}
             {Object.keys(dateTimeSelection).length > 0 && (
                 <div className="mt-6 max-w-2xl rounded-xl border border-gray-700 bg-white/[0.02] p-4">
-                    <h2 className="font-semibold">Selected Date-Time</h2>
+                    <h2 className="font-semibold">
+                        Selected Date-Time
+                    </h2>
 
                     <ul className="mt-4 space-y-4">
-                        {Object.entries(dateTimeSelection).map(
-                            ([date, times]) => (
+                        {Object.entries(dateTimeSelection)
+                            .sort(([dateA], [dateB]) =>
+                                dateA.localeCompare(dateB)
+                            )
+                            .map(([date, times]) => (
                                 <li key={date}>
                                     <p className="mb-2 text-sm font-medium">
                                         {date}
@@ -650,8 +727,7 @@ const AddShows = () => {
                                         ))}
                                     </div>
                                 </li>
-                            )
-                        )}
+                            ))}
                     </ul>
                 </div>
             )}
@@ -664,9 +740,9 @@ const AddShows = () => {
                 className="mt-8 rounded-xl bg-primary px-8 py-3 font-medium text-white shadow-lg shadow-primary/10 transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
                 {addingShow
-                    ? 'Adding Shows...'
+                    ? "Adding Shows..."
                     : `Add Shows (${selectedLanguages.length} language${
-                          selectedLanguages.length === 1 ? '' : 's'
+                          selectedLanguages.length === 1 ? "" : "s"
                       })`}
             </button>
         </div>

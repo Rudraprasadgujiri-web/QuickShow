@@ -11,14 +11,13 @@ const REQUEST_TIMEOUT_MS = 15000;
 
 /**
  * Request data from TMDB using native fetch.
- * Logs the underlying error to help diagnose network failures.
  */
 const tmdbGet = async (path, config = {}) => {
   const token = process.env.TMDB_API_KEY?.trim();
 
   if (!token) {
     throw new Error(
-      "TMDB_API_KEY is missing from the server .env file."
+      "TMDB_API_KEY is missing from the server environment."
     );
   }
 
@@ -62,16 +61,13 @@ const tmdbGet = async (path, config = {}) => {
     } catch (error) {
       lastError = error;
 
-      // Diagnostic logging: identify the actual failure.
-      console.error("\n--- TMDB Request Error ---");
-      console.error("URL:", url.toString());
-      console.error("Attempt:", `${attempt}/${MAX_RETRIES}`);
-      console.error("Error name:", error.name);
-      console.error("Error message:", error.message);
-      console.error("Cause code:", error.cause?.code);
-      console.error("Cause message:", error.cause?.message);
-      console.error("HTTP status:", error.status ?? "Unavailable");
-      console.error("--------------------------\n");
+      console.error("TMDB request error:", {
+        url: url.toString(),
+        attempt: `${attempt}/${MAX_RETRIES}`,
+        message: error.message,
+        causeCode: error.cause?.code,
+        status: error.status ?? null,
+      });
 
       const retryable =
         !error.status ||
@@ -84,10 +80,6 @@ const tmdbGet = async (path, config = {}) => {
 
       const delay = RETRY_DELAY_MS * attempt;
 
-      console.warn(
-        `Retrying TMDB request ${path} in ${delay}ms...`
-      );
-
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
@@ -96,7 +88,7 @@ const tmdbGet = async (path, config = {}) => {
 };
 
 /**
- * Consistent API error response.
+ * Send a consistent API error response.
  */
 const sendError = (res, message, error) => {
   console.error(message, {
@@ -106,12 +98,14 @@ const sendError = (res, message, error) => {
     status: error?.status,
   });
 
-  let status = 502;
+  let status = 500;
 
   if (error?.status === 404) {
     status = 404;
   } else if (error?.status === 429) {
     status = 503;
+  } else if (error?.status && error.status >= 400 && error.status < 500) {
+    status = error.status;
   } else if (
     error?.name === "CastError" ||
     error?.name === "ValidationError"
@@ -129,7 +123,7 @@ const sendError = (res, message, error) => {
 };
 
 /**
- * Map TMDB movie details to the existing Movie document shape.
+ * Map TMDB movie details to the Movie schema.
  */
 const mapMovieDetails = (details, extra = {}) => ({
   _id: details.id,
@@ -146,7 +140,7 @@ const mapMovieDetails = (details, extra = {}) => ({
 });
 
 /**
- * Fetch a TMDB movie and store it using the TMDB ID as _id.
+ * Fetch a TMDB movie and save it if it doesn't exist.
  */
 const getOrCreateTmdbMovie = async (tmdbId) => {
   const response = await tmdbGet(`/movie/${tmdbId}`, {
@@ -211,6 +205,13 @@ export const getNowPlayingMovies = async (req, res) => {
 
 /**
  * POST /api/show/add
+ *
+ * Supports showtime entries in these formats:
+ * { date: "2026-10-20", time: ["18:00", "21:00"] }
+ * { dateTime: "2026-10-20", time: ["18:00"] }
+ * { showDateTime: "2026-10-20", time: ["18:00"] }
+ *
+ * The frontend's current { date, time } format is supported.
  */
 export const addShow = async (req, res) => {
   try {
@@ -221,8 +222,9 @@ export const addShow = async (req, res) => {
       city,
       theatre,
       language,
-    } = req.body;
+    } = req.body || {};
 
+    // Validate required fields.
     if (
       movieId === undefined ||
       movieId === null ||
@@ -230,9 +232,13 @@ export const addShow = async (req, res) => {
       !Array.isArray(showsInput) ||
       showsInput.length === 0 ||
       showPrice === undefined ||
-      !city?.trim() ||
-      !theatre?.trim() ||
-      !language?.trim()
+      showPrice === null ||
+      city?.trim() === "" ||
+      typeof city !== "string" ||
+      theatre?.trim() === "" ||
+      typeof theatre !== "string" ||
+      language?.trim() === "" ||
+      typeof language !== "string"
     ) {
       return res.status(400).json({
         success: false,
@@ -250,31 +256,89 @@ export const addShow = async (req, res) => {
       });
     }
 
+    // Accept a valid TMDB movie ID and find/create the movie.
     const movie = await getOrCreateTmdbMovie(String(movieId));
+
     const showDocuments = [];
 
     for (const item of showsInput) {
-      const dateTime = item.showDateTime || item.dateTime;
+      if (!item || typeof item !== "object") {
+        return res.status(400).json({
+          success: false,
+          message: "Each showtime entry must be an object.",
+        });
+      }
+
+      // IMPORTANT: Frontend sends `date`, not just showDateTime/dateTime.
+      const date =
+        item.date ||
+        item.showDateTime ||
+        item.dateTime;
+
+      // Frontend sends `time` as an array of selected times.
+      const times = Array.isArray(item.time)
+        ? item.time
+        : Array.isArray(item.times)
+          ? item.times
+          : [];
 
       if (
-        !dateTime ||
-        !Array.isArray(item.time) ||
-        item.time.length === 0
+        typeof date !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        times.length === 0
       ) {
         return res.status(400).json({
           success: false,
           message:
-            "Each showtime entry must contain a date and a non-empty time array.",
+            "Each showtime entry must contain a valid date and a non-empty time array.",
+          received: {
+            date: date ?? null,
+            time: item.time ?? item.times ?? null,
+          },
         });
       }
 
-      for (const time of item.time) {
-        const showDateTime = new Date(`${dateTime}T${time}`);
+      // Reject impossible calendar dates such as 2026-02-31.
+      const [year, month, day] = date.split("-").map(Number);
+      const calendarDate = new Date(Date.UTC(year, month - 1, day));
 
-        if (!time || Number.isNaN(showDateTime.getTime())) {
+      if (
+        calendarDate.getUTCFullYear() !== year ||
+        calendarDate.getUTCMonth() !== month - 1 ||
+        calendarDate.getUTCDate() !== day
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid calendar date: ${date}`,
+        });
+      }
+
+      for (const time of times) {
+        if (
+          typeof time !== "string" ||
+          !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)
+        ) {
           return res.status(400).json({
             success: false,
-            message: `Invalid show date or time: ${dateTime} ${time}`,
+            message: `Invalid showtime: ${time}`,
+          });
+        }
+
+        // Build a local date/time string.
+        const showDateTime = new Date(`${date}T${time}:00`);
+
+        if (Number.isNaN(showDateTime.getTime())) {
+          return res.status(400).json({
+            success: false,
+            message: `Invalid show date or time: ${date} ${time}`,
+          });
+        }
+
+        // Don't allow new shows to be scheduled in the past.
+        if (showDateTime <= new Date()) {
+          return res.status(400).json({
+            success: false,
+            message: `Show date and time must be in the future: ${date} ${time}`,
           });
         }
 
@@ -298,8 +362,10 @@ export const addShow = async (req, res) => {
       });
     }
 
+    // Save all selected showtimes.
     const createdShows = await Show.insertMany(showDocuments);
 
+    // Notify Inngest. A notification failure shouldn't undo saved shows.
     try {
       await inngest.send({
         name: "app/show.added",
@@ -329,6 +395,7 @@ export const addShow = async (req, res) => {
 
 /**
  * GET /api/show/all
+ * Return upcoming shows and their unique movies.
  */
 export const getShows = async (req, res) => {
   try {
@@ -371,8 +438,7 @@ export const getShow = async (req, res) => {
       !id ||
       id === "undefined" ||
       id === "null" ||
-      (!/^\d+$/.test(id) &&
-        !mongoose.isValidObjectId(id))
+      (!/^\d+$/.test(id) && !mongoose.isValidObjectId(id))
     ) {
       return res.status(400).json({
         success: false,
@@ -461,7 +527,10 @@ export const getShow = async (req, res) => {
       shows,
       dateTime: shows,
       trailer: trailer
-        ? { key: trailer.key, name: trailer.name }
+        ? {
+            key: trailer.key,
+            name: trailer.name,
+          }
         : null,
     });
   } catch (error) {
