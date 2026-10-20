@@ -1,3 +1,4 @@
+
 import {
     createContext,
     useContext,
@@ -9,10 +10,6 @@ import {
 import axios from "axios";
 import { useAuth, useUser } from "@clerk/clerk-react";
 import { useLocation, useNavigate } from "react-router-dom";
-
-// --------------------------------------------------
-// Axios configuration
-// --------------------------------------------------
 
 axios.defaults.baseURL = import.meta.env.VITE_BASE_URL;
 
@@ -26,27 +23,50 @@ export const DEFAULT_LOCATION = {
 export const COUNTRIES_API =
     "https://countriesnow.space/api/v0.1";
 
-// --------------------------------------------------
-// App Provider
-// --------------------------------------------------
+const normalizeMovie = (movie) => {
+    if (!movie || typeof movie !== "object") return null;
+
+    return {
+        ...movie,
+        _id: movie._id ?? movie.id ?? movie.tmdbId,
+        tmdbId: movie.tmdbId ?? (
+            typeof movie.id === "number" ? movie.id : undefined
+        ),
+        title:
+            movie.title ||
+            movie.original_title ||
+            movie.name ||
+            "Untitled",
+        poster_path: movie.poster_path || null,
+        backdrop_path: movie.backdrop_path || null,
+        genres: Array.isArray(movie.genres) ? movie.genres : [],
+        vote_average: movie.vote_average ?? null,
+        release_date: movie.release_date || "",
+    };
+};
+
+const normalizeShow = (show) => {
+    if (!show || typeof show !== "object") return show;
+
+    return {
+        ...show,
+        movie: normalizeMovie(show.movie),
+    };
+};
 
 export const AppProvider = ({ children }) => {
-    // Admin state
     const [isAdmin, setIsAdmin] = useState(false);
     const [isAdminLoading, setIsAdminLoading] = useState(true);
 
-    // Movie and favorite state
     const [shows, setShows] = useState([]);
     const [favoriteMovies, setFavoriteMovies] = useState([]);
 
-    // Country and city state
     const [countries, setCountries] = useState([]);
     const [cities, setCities] = useState([]);
     const [loadingCountries, setLoadingCountries] = useState(false);
     const [loadingCities, setLoadingCities] = useState(false);
     const [locationError, setLocationError] = useState("");
 
-    // Load the saved location
     const [selectedLocation, setSelectedLocation] = useState(() => {
         try {
             const saved = localStorage.getItem("quickshow-location");
@@ -68,7 +88,6 @@ export const AppProvider = ({ children }) => {
         return DEFAULT_LOCATION;
     });
 
-    // Clerk authentication state
     const { user, isLoaded: isUserLoaded } = useUser();
 
     const {
@@ -80,11 +99,9 @@ export const AppProvider = ({ children }) => {
     const location = useLocation();
     const navigate = useNavigate();
 
-    const image_base_url = import.meta.env.VITE_TMDB_IMAGE_BASE_URL;
-
-    // --------------------------------------------------
-    // Authentication headers
-    // --------------------------------------------------
+    const image_base_url =
+        import.meta.env.VITE_TMDB_IMAGE_BASE_URL ||
+        "https://image.tmdb.org/t/p/w500";
 
     const getAuthHeaders = useCallback(async () => {
         if (!isAuthLoaded || !isSignedIn) {
@@ -99,21 +116,11 @@ export const AppProvider = ({ children }) => {
             );
         }
 
-        return {
-            Authorization: `Bearer ${token}`,
-        };
+        return { Authorization: `Bearer ${token}` };
     }, [getToken, isAuthLoaded, isSignedIn]);
 
-    // --------------------------------------------------
-    // Check admin authorization
-    //
-    // Called by the admin Layout component only.
-    // --------------------------------------------------
-
     const fetchIsAdmin = useCallback(async () => {
-        if (!isAuthLoaded || !isUserLoaded) {
-            return false;
-        }
+        if (!isAuthLoaded || !isUserLoaded) return false;
 
         if (!isSignedIn || !user) {
             setIsAdmin(false);
@@ -125,20 +132,15 @@ export const AppProvider = ({ children }) => {
 
         try {
             const headers = await getAuthHeaders();
+            const { data } = await axios.get(
+                "/api/admin/is-admin",
+                { headers }
+            );
 
-            const response = await axios.get("/api/admin/is-admin", {
-                headers,
-            });
-
-            const data = response.data;
-
-            // Must match the backend response.
             const adminStatus =
-                data?.success === true &&
-                data?.isAdmin === true;
+                data?.success === true && data?.isAdmin === true;
 
             setIsAdmin(adminStatus);
-
             return adminStatus;
         } catch (error) {
             console.error("Admin authorization check failed:", {
@@ -148,7 +150,6 @@ export const AppProvider = ({ children }) => {
             });
 
             setIsAdmin(false);
-
             return false;
         } finally {
             setIsAdminLoading(false);
@@ -161,7 +162,6 @@ export const AppProvider = ({ children }) => {
         getAuthHeaders,
     ]);
 
-    // Reset admin state when the signed-in account changes.
     useEffect(() => {
         if (!isAuthLoaded || !isUserLoaded) {
             setIsAdminLoading(true);
@@ -170,17 +170,7 @@ export const AppProvider = ({ children }) => {
 
         setIsAdmin(false);
         setIsAdminLoading(Boolean(isSignedIn && user));
-    }, [
-        isAuthLoaded,
-        isUserLoaded,
-        isSignedIn,
-        user?.id,
-        user,
-    ]);
-
-    // --------------------------------------------------
-    // Fetch countries
-    // --------------------------------------------------
+    }, [isAuthLoaded, isUserLoaded, isSignedIn, user]);
 
     const fetchCountries = useCallback(async () => {
         setLoadingCountries(true);
@@ -192,20 +182,17 @@ export const AppProvider = ({ children }) => {
             );
 
             if (data.error) {
-                throw new Error(
-                    data.msg || "Could not load countries."
-                );
+                throw new Error(data.msg || "Could not load countries.");
             }
 
-            const names = (data.data || [])
-                .map((item) => item.name)
-                .filter(Boolean)
-                .sort((a, b) => a.localeCompare(b));
-
-            setCountries(names);
+            setCountries(
+                (data.data || [])
+                    .map((item) => item.name)
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b))
+            );
         } catch (error) {
             console.error("Country API error:", error.message);
-
             setLocationError(
                 "Could not load countries. Please try again."
             );
@@ -213,10 +200,6 @@ export const AppProvider = ({ children }) => {
             setLoadingCountries(false);
         }
     }, []);
-
-    // --------------------------------------------------
-    // Fetch cities
-    // --------------------------------------------------
 
     const fetchCities = useCallback(async (country) => {
         if (!country) {
@@ -234,19 +217,16 @@ export const AppProvider = ({ children }) => {
             );
 
             if (data.error) {
-                throw new Error(
-                    data.msg || "Could not load cities."
-                );
+                throw new Error(data.msg || "Could not load cities.");
             }
 
-            const names = (data.data || [])
-                .filter(Boolean)
-                .sort((a, b) => a.localeCompare(b));
-
-            setCities(names);
+            setCities(
+                (data.data || [])
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b))
+            );
         } catch (error) {
             console.error("City API error:", error.message);
-
             setCities([]);
             setLocationError(
                 "Could not load cities. Please try again."
@@ -256,15 +236,10 @@ export const AppProvider = ({ children }) => {
         }
     }, []);
 
-    // --------------------------------------------------
-    // Update selected location
-    // --------------------------------------------------
-
     const updateLocation = useCallback((city, country) => {
         if (!city || !country) return;
 
         const nextLocation = { city, country };
-
         setSelectedLocation(nextLocation);
 
         try {
@@ -277,16 +252,15 @@ export const AppProvider = ({ children }) => {
         }
     }, []);
 
-    // --------------------------------------------------
-    // Fetch public shows
-    // --------------------------------------------------
-
     const fetchShows = useCallback(async () => {
         try {
             const { data } = await axios.get("/api/show/all");
 
             if (data.success) {
-                setShows(data.shows || []);
+                const normalizedShows = (data.shows || [])
+                    .map(normalizeShow);
+
+                setShows(normalizedShows);
             } else {
                 console.error(
                     "Fetch shows failed:",
@@ -302,14 +276,8 @@ export const AppProvider = ({ children }) => {
         }
     }, []);
 
-    // --------------------------------------------------
-    // Fetch user's favorite movies
-    // --------------------------------------------------
-
     const fetchFavoriteMovies = useCallback(async () => {
-        if (!isAuthLoaded || !isUserLoaded) {
-            return;
-        }
+        if (!isAuthLoaded || !isUserLoaded) return;
 
         if (!isSignedIn || !user) {
             setFavoriteMovies([]);
@@ -325,7 +293,9 @@ export const AppProvider = ({ children }) => {
             );
 
             if (data.success) {
-                setFavoriteMovies(data.movies || []);
+                setFavoriteMovies(
+                    (data.movies || []).map(normalizeMovie).filter(Boolean)
+                );
             } else {
                 console.error(
                     "Fetch favorites failed:",
@@ -347,10 +317,6 @@ export const AppProvider = ({ children }) => {
         getAuthHeaders,
     ]);
 
-    // --------------------------------------------------
-    // Initial data loading
-    // --------------------------------------------------
-
     useEffect(() => {
         fetchCountries();
     }, [fetchCountries]);
@@ -363,12 +329,8 @@ export const AppProvider = ({ children }) => {
         fetchShows();
     }, [fetchShows]);
 
-    // Load favorites when authentication becomes available.
-    // Admin authorization is checked by Layout.jsx only.
     useEffect(() => {
-        if (!isAuthLoaded || !isUserLoaded) {
-            return;
-        }
+        if (!isAuthLoaded || !isUserLoaded) return;
 
         if (isSignedIn && user) {
             fetchFavoriteMovies();
@@ -383,31 +345,20 @@ export const AppProvider = ({ children }) => {
         fetchFavoriteMovies,
     ]);
 
-    // --------------------------------------------------
-    // Context values
-    // --------------------------------------------------
-
     const value = {
         axios,
-
-        // Authentication
         user,
         getToken,
         getAuthHeaders,
         navigate,
-
-        // Admin
         isAdmin,
         isAdminLoading,
         fetchIsAdmin,
-
-        // Shows and favorites
         shows,
         favoriteMovies,
         fetchFavoriteMovies,
+        fetchShows,
         image_base_url,
-
-        // Location
         selectedLocation,
         updateLocation,
         countries,
@@ -424,10 +375,6 @@ export const AppProvider = ({ children }) => {
         </AppContext.Provider>
     );
 };
-
-// --------------------------------------------------
-// Custom context hook
-// --------------------------------------------------
 
 export const useAppContext = () => {
     const context = useContext(AppContext);

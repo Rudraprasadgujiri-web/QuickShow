@@ -56,6 +56,12 @@ const movieSchema = new mongoose.Schema(
       default: true,
       index: true,
     },
+    tmdbId: {
+    type: Number,
+    unique: true,
+    sparse: true,
+    index: true,
+},
   },
   { timestamps: true }
 );
