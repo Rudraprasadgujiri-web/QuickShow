@@ -32,14 +32,11 @@ const AddShows = () => {
     const [selectedMovie, setSelectedMovie] = useState(null);
     const [dateTimeSelection, setDateTimeSelection] = useState({});
     const [dateTimeInput, setDateTimeInput] = useState('');
-
     const [showPrice, setShowPrice] = useState('');
     const [city, setCity] = useState('');
     const [theatre, setTheatre] = useState('');
-
     const [selectedLanguages, setSelectedLanguages] = useState(['Hindi']);
     const [customLanguage, setCustomLanguage] = useState('');
-
     const [addingShow, setAddingShow] = useState(false);
     const [loadingMovies, setLoadingMovies] = useState(true);
 
@@ -51,7 +48,7 @@ const AddShows = () => {
         );
     };
 
-    // Fetch movies available from the backend
+    // Fetch available movies.
     useEffect(() => {
         let cancelled = false;
 
@@ -67,63 +64,44 @@ const AddShows = () => {
             try {
                 const token = await getToken();
 
-                for (let attempt = 1; attempt <= 3; attempt++) {
-                    try {
-                        const { data } = await axios.get(
-                            '/api/show/now-playing',
-                            {
-                                headers: {
-                                    Authorization: `Bearer ${token}`,
-                                },
-                            }
-                        );
-
-                        if (cancelled) return;
-
-                        if (data.success) {
-                            const uniqueMovies = Array.from(
-                                new Map(
-                                    (data.movies || [])
-                                        .filter((movie) => movie.id != null)
-                                        .map((movie) => [movie.id, movie])
-                                ).values()
-                            );
-
-                            setNowPlayingMovies(uniqueMovies);
-                        } else {
-                            toast.error(
-                                data.message || 'Unable to load movies.'
-                            );
-                        }
-
-                        return;
-                    } catch (error) {
-                        const status = error.response?.status;
-
-                        console.error(
-                            `Movie request attempt ${attempt} failed:`,
-                            error.response?.data || error.message
-                        );
-
-                        const retryable =
-                            !status || [502, 503, 504].includes(status);
-
-                        if (!retryable || attempt === 3) {
-                            throw error;
-                        }
-
-                        await new Promise((resolve) =>
-                            setTimeout(resolve, attempt * 1000)
-                        );
-
-                        if (cancelled) return;
-                    }
+                if (!token) {
+                    throw new Error('Please log in again.');
                 }
+
+                const { data } = await axios.get('/api/show/now-playing', {
+                    headers: {
+                        Authorization: `Bearer ${token}`,
+                    },
+                });
+
+                if (cancelled) return;
+
+                if (!data.success) {
+                    throw new Error(
+                        data.message || 'Unable to load movies.'
+                    );
+                }
+
+                const uniqueMovies = Array.from(
+                    new Map(
+                        (data.movies || [])
+                            .filter((movie) => movie.id != null)
+                            .map((movie) => [movie.id, movie])
+                    ).values()
+                );
+
+                setNowPlayingMovies(uniqueMovies);
             } catch (error) {
                 if (!cancelled) {
+                    console.error(
+                        'Fetch movies failed:',
+                        error.response?.data || error.message
+                    );
+
                     toast.error(
                         error.response?.data?.message ||
-                        'Unable to load movies. Please try again.'
+                        error.message ||
+                        'Unable to load movies.'
                     );
                 }
             } finally {
@@ -140,7 +118,7 @@ const AddShows = () => {
         };
     }, [user, axios, getToken]);
 
-    // Add a date and time
+    // Add a date and time to the selection.
     const handleDateTimeAdd = () => {
         if (!dateTimeInput) {
             toast.error('Please select a date and time.');
@@ -176,7 +154,7 @@ const AddShows = () => {
         setDateTimeInput('');
     };
 
-    // Remove a selected showtime
+    // Remove a selected time.
     const handleRemoveTime = (date, time) => {
         setDateTimeSelection((previous) => {
             const remainingTimes = (previous[date] || []).filter(
@@ -195,7 +173,7 @@ const AddShows = () => {
         });
     };
 
-    // Submit show details for all selected languages
+    // Validate and submit shows for every selected language.
     const handleSubmit = async () => {
         if (addingShow) return;
 
@@ -213,7 +191,7 @@ const AddShows = () => {
             ),
         ];
 
-        if (!selectedMovie) {
+        if (selectedMovie === null || selectedMovie === undefined) {
             toast.error('Please select a movie.');
             return;
         }
@@ -228,12 +206,15 @@ const AddShows = () => {
             return;
         }
 
-        if (selectedLanguages.length === 0 || finalLanguages.length === 0) {
+        if (finalLanguages.length === 0) {
             toast.error('Please select at least one language.');
             return;
         }
 
-        if (selectedLanguages.includes('Other') && !customLanguage.trim()) {
+        if (
+            selectedLanguages.includes('Other') &&
+            !customLanguage.trim()
+        ) {
             toast.error('Please enter the custom language name.');
             return;
         }
@@ -248,11 +229,11 @@ const AddShows = () => {
             !Number.isFinite(price) ||
             price <= 0
         ) {
-            toast.error('Please enter a valid show price.');
+            toast.error('Please enter a valid ticket price.');
             return;
         }
 
-        // IMPORTANT: Backend expects { date, time: [...] }, not { date, times: [...] }
+        // Backend showtime structure: { date, time: [...] }.
         const showsInput = Object.entries(dateTimeSelection)
             .filter(
                 ([date, times]) =>
@@ -262,7 +243,7 @@ const AddShows = () => {
             )
             .map(([date, times]) => ({
                 date,
-                time: times,
+                time: [...new Set(times)].sort(),
             }));
 
         if (
@@ -271,7 +252,8 @@ const AddShows = () => {
                 (show) =>
                     !show.date ||
                     !Array.isArray(show.time) ||
-                    show.time.length === 0
+                    show.time.length === 0 ||
+                    show.time.some((time) => !time)
             )
         ) {
             toast.error('Please select at least one valid showtime.');
@@ -288,7 +270,6 @@ const AddShows = () => {
                 return;
             }
 
-            // Create shows separately for each selected language
             for (const selectedLanguage of finalLanguages) {
                 const payload = {
                     movieId: selectedMovie,
@@ -299,7 +280,11 @@ const AddShows = () => {
                     language: selectedLanguage,
                 };
 
-                console.log('Submitting show payload:', payload);
+                // Log the exact JSON structure sent to the backend.
+                console.log(
+                    'Submitting show payload:',
+                    JSON.stringify(payload, null, 2)
+                );
 
                 const { data } = await axios.post(
                     '/api/show/add',
@@ -315,7 +300,7 @@ const AddShows = () => {
                 if (!data.success) {
                     throw new Error(
                         data.message ||
-                        `Failed to add ${selectedLanguage} shows.`
+                        `Failed to add shows for ${selectedLanguage}.`
                     );
                 }
             }
@@ -324,7 +309,6 @@ const AddShows = () => {
                 `Shows added successfully for ${finalLanguages.length} language(s).`
             );
 
-            // Keep movie, city, and theatre selected for the next entry
             setDateTimeSelection({});
             setDateTimeInput('');
             setShowPrice('');
@@ -339,7 +323,7 @@ const AddShows = () => {
             toast.error(
                 error.response?.data?.message ||
                 error.message ||
-                'Unable to add shows. Check the server logs.'
+                'Unable to add shows. Check the backend logs.'
             );
         } finally {
             setAddingShow(false);
@@ -356,8 +340,8 @@ const AddShows = () => {
                 <Title text1="Add" text2="Shows" />
 
                 <p className="mt-6 text-gray-400">
-                    No movies are available right now.
-                    Please check the server connection and try again.
+                    No movies are available right now. Please check the
+                    server connection and try again.
                 </p>
 
                 <button
@@ -484,7 +468,7 @@ const AddShows = () => {
                 />
             </div>
 
-            {/* Multiple language selection */}
+            {/* Language selection */}
             <div className="mt-8 max-w-3xl">
                 <div className="mb-4">
                     <label className="block text-base font-semibold">
@@ -517,7 +501,6 @@ const AddShows = () => {
                                 ) : (
                                     <Languages className="h-4 w-4 shrink-0 opacity-70" />
                                 )}
-
                                 <span>{lang}</span>
                             </button>
                         );
@@ -556,13 +539,13 @@ const AddShows = () => {
                         {selectedLanguages.length === 0
                             ? 'None selected'
                             : selectedLanguages
-                                .map((lang) =>
-                                    lang === 'Other'
-                                        ? customLanguage.trim() ||
-                                          'Enter a language'
-                                        : lang
-                                )
-                                .join(', ')}
+                                  .map((lang) =>
+                                      lang === 'Other'
+                                          ? customLanguage.trim() ||
+                                            'Enter a language'
+                                          : lang
+                                  )
+                                  .join(', ')}
                     </p>
                 </div>
             </div>
@@ -587,7 +570,9 @@ const AddShows = () => {
                         step="0.01"
                         type="number"
                         value={showPrice}
-                        onChange={(event) => setShowPrice(event.target.value)}
+                        onChange={(event) =>
+                            setShowPrice(event.target.value)
+                        }
                         placeholder="Enter ticket price"
                         className="w-40 bg-transparent text-sm outline-none"
                     />
@@ -627,9 +612,7 @@ const AddShows = () => {
             {/* Selected dates and times */}
             {Object.keys(dateTimeSelection).length > 0 && (
                 <div className="mt-6 max-w-2xl rounded-xl border border-gray-700 bg-white/[0.02] p-4">
-                    <h2 className="font-semibold">
-                        Selected Date-Time
-                    </h2>
+                    <h2 className="font-semibold">Selected Date-Time</h2>
 
                     <ul className="mt-4 space-y-4">
                         {Object.entries(dateTimeSelection).map(
@@ -682,7 +665,9 @@ const AddShows = () => {
             >
                 {addingShow
                     ? 'Adding Shows...'
-                    : `Add Shows (${selectedLanguages.length} language${selectedLanguages.length === 1 ? '' : 's'})`}
+                    : `Add Shows (${selectedLanguages.length} language${
+                          selectedLanguages.length === 1 ? '' : 's'
+                      })`}
             </button>
         </div>
     );
