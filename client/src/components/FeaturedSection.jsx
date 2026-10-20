@@ -1,71 +1,123 @@
 
 import React from 'react';
-import { ArrowRight } from 'lucide-react';
+import { StarIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import BlurCircle from './BlurCircle';
-import MovieCard from './MovieCard';
 import { useAppContext } from '../context/AppContext';
 
-const FeaturedSection = () => {
-    const navigate = useNavigate();
-    const { shows = [] } = useAppContext();
+const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/w500';
 
-    // Show only movies that have valid data
-    const validShows = shows.filter(
-        (show) => show && (show._id || show.id)
+const MovieCard = ({ movie }) => {
+    const navigate = useNavigate();
+    const { image_base_url } = useAppContext();
+
+    if (!movie) return null;
+
+    const movieData =
+        typeof movie.movie === 'object' && movie.movie !== null
+            ? movie.movie
+            : movie;
+
+    const title =
+        movieData.title ||
+        movieData.original_title ||
+        movieData.name ||
+        'Untitled';
+
+    const movieId =
+        movieData._id ??
+        movieData.id ??
+        movieData.movieId ??
+        (typeof movie.movie === 'string' ? movie.movie : null);
+
+    const posterPath =
+        movieData.poster_path ||
+        movieData.posterPath ||
+        movieData.poster ||
+        movieData.backdrop_path ||
+        movieData.backdropPath;
+
+    const imageBase = (
+        image_base_url || TMDB_IMAGE_BASE
+    ).replace(/\/+$/, '');
+
+    const imageUrl = posterPath
+        ? posterPath.startsWith('http')
+            ? posterPath
+            : `${imageBase}/${posterPath.replace(/^\/+/, '')}`
+        : '/placeholder.png';
+
+    const ratingValue = Number(
+        movieData.vote_average ?? movieData.voteAverage
     );
+
+    const rating = Number.isFinite(ratingValue)
+        ? ratingValue.toFixed(1)
+        : 'N/A';
+
+    const handleClick = () => {
+        if (!movieId) {
+            console.error('Movie ID is missing:', movie);
+            return;
+        }
+
+        navigate(`/movies/${encodeURIComponent(String(movieId))}`);
+        window.scrollTo(0, 0);
+    };
 
     return (
-        <div className="px-6 md:px-16 lg:px-24 xl:px-44 overflow-hidden">
+<div
+    className="group relative w-full max-w-[264px] aspect-[2/3]
+        overflow-hidden rounded-xl bg-gray-900
+        shadow-lg shadow-black/30
+        transition-all duration-300
+        hover:-translate-y-1 hover:shadow-xl"
+>
+    <img
+        src={imageUrl}
+        alt={title}
+        loading="lazy"
+        onClick={handleClick}
+        onError={(event) => {
+            const img = event.currentTarget;
 
-            <div className="relative flex items-center justify-between pt-20 pb-10">
-                <BlurCircle top="0" right="-80px" />
+            if (!img.dataset.fallbackApplied) {
+                img.dataset.fallbackApplied = 'true';
+                img.src = '/placeholder.png';
+            }
+        }}
+        className="absolute left-0 top-0 block h-full w-full
+            cursor-pointer object-cover object-center"
+    />
 
-                <p className="text-gray-300 font-medium text-lg">
-                    Now Showing
-                </p>
+    {/* Gradient over the full poster */}
+    <div
+        className="pointer-events-none absolute inset-0
+            bg-gradient-to-t from-black/95 via-transparent to-black/10"
+    />
 
-                <button
-                    onClick={() => {
-                        navigate('/movies');
-                        window.scrollTo(0, 0);
-                    }}
-                    className="group flex items-center gap-2 text-sm text-gray-300 cursor-pointer"
-                >
-                    View All
-                    <ArrowRight className="group-hover:translate-x-0.5 transition w-4 h-4" />
-                </button>
-            </div>
+    {/* Rating */}
+    <div className="absolute right-3 top-3 flex items-center gap-1
+        rounded-full bg-black/70 px-2.5 py-1 text-sm text-white">
+        <StarIcon className="h-4 w-4 fill-yellow-400 text-yellow-400" />
+        {rating}
+    </div>
 
-            <div className="flex flex-wrap max-sm:justify-center gap-8 mt-8">
-                {validShows.slice(0, 4).map((show) => (
-                    <MovieCard
-                        key={show._id || show.id}
-                        movie={show}
-                    />
-                ))}
-            </div>
+    {/* Details at the bottom of the poster */}
+    <div className="absolute inset-x-0 bottom-0 z-10 p-4">
+        <h3 className="truncate text-lg font-semibold text-white">
+            {title}
+        </h3>
 
-            {validShows.length === 0 && (
-                <p className="text-center text-gray-400 mt-8">
-                    No movies available right now.
-                </p>
-            )}
-
-            <div className="flex justify-center mt-20">
-                <button
-                    onClick={() => {
-                        navigate('/movies');
-                        window.scrollTo(0, 0);
-                    }}
-                    className="px-10 py-3 text-sm bg-primary hover:bg-primary-dull transition rounded-md font-medium cursor-pointer"
-                >
-                    Show more
-                </button>
-            </div>
-
-        </div>
-    );
+        <button
+            onClick={handleClick}
+            className="mt-3 w-full rounded-lg bg-primary px-4 py-2.5
+                text-sm font-medium text-white transition
+                hover:bg-primary-dull"
+        >
+            Buy Tickets
+        </button>
+    </div>
+</div>    );
 };
 
-export default FeaturedSection;
+export default MovieCard;

@@ -12,7 +12,6 @@ const HeroSection = () => {
   const navigate = useNavigate()
   const { axios, image_base_url } = useAppContext()
 
-  // Read cached movies immediately, before the API request.
   const [movie, setMovie] = useState(() => {
     try {
       const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY))
@@ -21,7 +20,6 @@ const HeroSection = () => {
       if (Array.isArray(movies) && movies.length > 0) {
         const lastId = sessionStorage.getItem(LAST_MOVIE_KEY)
 
-        // Choose a different movie from the previous refresh when possible.
         const choices = movies.filter(
           item => String(item.id ?? item._id) !== lastId
         )
@@ -54,7 +52,6 @@ const HeroSection = () => {
 
         let movies = cached?.movies
 
-        // Reuse the movie list if the cache is still fresh.
         if (
           !Array.isArray(movies) ||
           movies.length === 0 ||
@@ -62,7 +59,11 @@ const HeroSection = () => {
         ) {
           const { data } = await axios.get('/api/show/now-playing')
 
-          if (!data.success || !Array.isArray(data.movies) || !data.movies.length) {
+          if (
+            !data.success ||
+            !Array.isArray(data.movies) ||
+            !data.movies.length
+          ) {
             return
           }
 
@@ -79,7 +80,6 @@ const HeroSection = () => {
 
         if (cancelled || !movies.length) return
 
-        // If there was no cached movie, choose one after the API responds.
         if (!movie) {
           const previousId = sessionStorage.getItem(LAST_MOVIE_KEY)
 
@@ -121,45 +121,106 @@ const HeroSection = () => {
 
   return (
     <section
-      className="relative flex min-h-[680px] h-screen max-h-[950px]
-      items-center overflow-hidden bg-cover bg-center"
+      className="hero-section relative flex min-h-[560px] h-[80svh]
+        max-h-[850px] items-center overflow-hidden bg-cover bg-center
+        sm:min-h-[600px] md:h-screen"
       style={{ backgroundImage: `url("${backdrop}")` }}
     >
-      <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/45 to-transparent" />
-      <div className="absolute inset-0 bg-gradient-to-t from-[#09090b] via-transparent to-black/10" />
+      {/* Brighter poster overlay */}
+<div
+  className="absolute inset-0 bg-gradient-to-r
+    from-black/60 via-black/30 to-black/5"
+/>
 
-      <div className="relative z-10 flex w-full flex-col items-start gap-5 px-6 pt-20 md:px-16 lg:px-24 xl:px-36">
+{/* Softer bottom fade */}
+<div
+  className="absolute inset-0 bg-gradient-to-t
+    from-[#09090b] via-[#09090b]/15 to-transparent"
+/>
 
-        <h1 className="max-w-2xl text-4xl font-bold leading-tight text-white sm:text-5xl md:text-6xl lg:text-7xl">
+{/* Gentle cinematic lighting */}
+<div
+  className="pointer-events-none absolute inset-0
+    bg-[radial-gradient(ellipse_at_70%_30%,rgba(191,219,254,0.16),transparent_55%)]"
+/>
+
+      <div
+        className="relative z-10 flex w-full flex-col items-start
+          gap-4 px-5 pt-16 sm:gap-5 sm:px-8 md:px-16
+          lg:px-24 xl:px-36"
+      >
+        {/* Section label */}
+        <span
+          className="rounded-full border border-white/20
+            bg-white/10 px-3 py-1.5 text-[10px] font-semibold
+            uppercase tracking-[0.18em] text-gray-100
+            backdrop-blur-md sm:px-4 sm:text-xs"
+        >
+          Now Showing
+        </span>
+
+        {/* Movie title */}
+        <h1
+          className="max-w-2xl text-3xl font-extrabold
+            leading-tight tracking-tight text-white drop-shadow-lg
+            sm:text-4xl md:text-5xl lg:text-6xl"
+        >
           {title}
         </h1>
 
-        <div className="flex flex-wrap items-center gap-4 text-sm text-gray-300 sm:text-base">
+        {/* Release year and rating */}
+        <div
+          className="flex flex-wrap items-center gap-3
+            text-xs text-gray-100 sm:gap-4 sm:text-sm"
+        >
           {year && (
-            <span className="flex items-center gap-1.5">
-              <CalendarIcon className="h-4 w-4" />
+            <span
+              className="flex items-center gap-1.5 rounded-full
+                border border-white/15 bg-black/25 px-3 py-1.5
+                backdrop-blur-sm"
+            >
+              <CalendarIcon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
               {year}
             </span>
           )}
 
           {movie?.vote_average != null && (
-            <span>
+            <span
+              className="rounded-full border border-amber-300/20
+                bg-black/25 px-3 py-1.5 backdrop-blur-sm"
+            >
               ⭐ {Number(movie.vote_average).toFixed(1)}/10
             </span>
           )}
         </div>
 
-        <p className="max-w-lg text-sm leading-7 text-gray-300 sm:text-base">
+        {/* Movie description */}
+        <p
+          className="max-w-xl text-xs leading-6 text-gray-100
+            drop-shadow-md sm:text-sm sm:leading-7 md:text-base"
+        >
           {movie?.overview ||
-            'Discover the latest movies, explore showtimes, and book your seats with CinBook.'}
+            'Discover the latest movies, explore showtimes, and book your seats with Quick Show.'}
         </p>
 
+        {/* Explore movies button */}
         <button
-          onClick={() => navigate('/movies')}
-          className="mt-2 flex cursor-pointer items-center gap-2 rounded-full bg-primary px-7 py-3.5 text-sm font-semibold text-white transition duration-300 hover:bg-primary-dull"
+          onClick={() => {
+            navigate('/movies')
+            window.scrollTo(0, 0)
+          }}
+          className="group mt-1 flex cursor-pointer items-center
+            gap-2 rounded-full bg-primary px-6 py-3 text-xs
+            font-semibold text-white shadow-lg shadow-black/20
+            transition-all duration-300 hover:-translate-y-0.5
+            hover:bg-primary-dull hover:shadow-xl
+            active:translate-y-0 sm:px-7 sm:py-3.5 sm:text-sm"
         >
           Explore Movies
-          <ArrowRight className="h-5 w-5" />
+          <ArrowRight
+            className="h-4 w-4 transition-transform duration-300
+              group-hover:translate-x-1 sm:h-5 sm:w-5"
+          />
         </button>
       </div>
     </section>

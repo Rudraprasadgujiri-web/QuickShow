@@ -1,33 +1,10 @@
 
 import React from 'react';
-import { StarIcon } from 'lucide-react';
+import { StarIcon, Ticket } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import timeFormat from '../lib/timeFormat';
 import { useAppContext } from '../context/AppContext';
 
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/w500';
-
-const GENRE_NAMES = {
-    28: 'Action',
-    12: 'Adventure',
-    16: 'Animation',
-    35: 'Comedy',
-    80: 'Crime',
-    99: 'Documentary',
-    18: 'Drama',
-    10751: 'Family',
-    14: 'Fantasy',
-    36: 'History',
-    27: 'Horror',
-    10402: 'Music',
-    9648: 'Mystery',
-    10749: 'Romance',
-    878: 'Sci-Fi',
-    10770: 'TV Movie',
-    53: 'Thriller',
-    10752: 'War',
-    37: 'Western',
-};
 
 const MovieCard = ({ movie }) => {
     const navigate = useNavigate();
@@ -35,7 +12,6 @@ const MovieCard = ({ movie }) => {
 
     if (!movie) return null;
 
-    // The API may return a show with its movie nested inside.
     const movieData =
         typeof movie.movie === 'object' && movie.movie !== null
             ? movie.movie
@@ -47,7 +23,6 @@ const MovieCard = ({ movie }) => {
         movieData.name ||
         'Untitled';
 
-    // Prefer the actual movie ID, not the show's MongoDB ID.
     const movieId =
         movieData._id ??
         movieData.id ??
@@ -71,20 +46,6 @@ const MovieCard = ({ movie }) => {
             : `${imageBase}/${posterPath.replace(/^\/+/, '')}`
         : '/placeholder.png';
 
-    const releaseDate =
-        movieData.release_date ||
-        movieData.releaseDate ||
-        movieData.release_date_time;
-
-    const parsedDate = releaseDate
-        ? new Date(releaseDate)
-        : null;
-
-    const releaseYear =
-        parsedDate && !Number.isNaN(parsedDate.getTime())
-            ? parsedDate.getFullYear()
-            : 'N/A';
-
     const ratingValue = Number(
         movieData.vote_average ?? movieData.voteAverage
     );
@@ -93,38 +54,15 @@ const MovieCard = ({ movie }) => {
         ? ratingValue.toFixed(1)
         : 'N/A';
 
-    const runtimeValue = Number(movieData.runtime);
+    const releaseDate =
+        movieData.release_date || movieData.releaseDate;
 
-    const runtime =
-        Number.isFinite(runtimeValue) && runtimeValue > 0
-            ? timeFormat(runtimeValue)
+    const parsedDate = releaseDate ? new Date(releaseDate) : null;
+
+    const releaseYear =
+        parsedDate && !Number.isNaN(parsedDate.getTime())
+            ? parsedDate.getFullYear()
             : null;
-
-    const rawGenres =
-        movieData.genres ||
-        movieData.genre_ids ||
-        movieData.genreIds ||
-        [];
-
-    const genres = Array.isArray(rawGenres)
-        ? rawGenres
-              .map((genre) => {
-                  if (typeof genre === 'string') {
-                      return genre;
-                  }
-
-                  if (typeof genre === 'number') {
-                      return GENRE_NAMES[genre];
-                  }
-
-                  if (genre && typeof genre === 'object') {
-                      return genre.name || GENRE_NAMES[genre.id];
-                  }
-
-                  return null;
-              })
-              .filter(Boolean)
-        : [];
 
     const handleClick = () => {
         if (!movieId) {
@@ -137,11 +75,20 @@ const MovieCard = ({ movie }) => {
     };
 
     return (
-        <div className="flex flex-col justify-between p-3 bg-gray-800 rounded-2xl hover:-translate-y-1 transition duration-300 w-66">
+        <div
+            className="group relative aspect-[2/3] w-full max-w-[264px]
+                overflow-hidden rounded-2xl border border-white/10
+                bg-gray-900 shadow-lg shadow-black/20
+                transition-all duration-300 ease-out
+                hover:-translate-y-2 hover:border-white/25
+                hover:shadow-2xl hover:shadow-primary/20"
+        >
+            {/* Full-size movie poster */}
             <img
-                onClick={handleClick}
                 src={imageUrl}
                 alt={title}
+                loading="lazy"
+                onClick={handleClick}
                 onError={(event) => {
                     const img = event.currentTarget;
 
@@ -150,32 +97,67 @@ const MovieCard = ({ movie }) => {
                         img.src = '/placeholder.png';
                     }
                 }}
-                className="rounded-lg h-52 w-full object-cover object-right-bottom cursor-pointer"
+                className="absolute inset-0 h-full w-full cursor-pointer
+                    object-cover object-center
+                    transition-transform duration-500 ease-out
+                    group-hover:scale-105"
             />
 
-            <p className="font-semibold mt-2 truncate" title={title}>
-                {title}
-            </p>
+            {/* Poster gradient */}
+            <div
+                className="pointer-events-none absolute inset-0
+                    bg-gradient-to-t from-black via-black/35
+                    to-black/5 opacity-90
+                    transition-opacity duration-300
+                    group-hover:opacity-100"
+            />
 
-            <p className="text-sm text-gray-400 mt-2">
-                {releaseYear}
-                {' • '}
-                {genres.slice(0, 2).join(' | ') || 'Genre unavailable'}
-                {runtime ? ` • ${runtime}` : ''}
-            </p>
+            {/* Subtle highlight border */}
+            <div
+                className="pointer-events-none absolute inset-0
+                    rounded-2xl ring-1 ring-inset ring-white/10"
+            />
 
-            <div className="flex items-center justify-between mt-4 pb-3">
+            {/* Rating badge */}
+            <div
+                className="absolute right-3 top-3 flex items-center gap-1.5
+                    rounded-full border border-white/15
+                    bg-black/55 px-3 py-1.5 text-sm font-semibold
+                    text-white shadow-md backdrop-blur-md"
+            >
+                <StarIcon className="h-4 w-4 fill-yellow-400 text-yellow-400" />
+                {rating}
+            </div>
+
+            {/* Movie information */}
+            <div className="absolute inset-x-0 bottom-0 z-10 p-4 sm:p-5">
+                {releaseYear && (
+                    <p className="mb-1 text-xs font-medium tracking-wide text-gray-300">
+                        {releaseYear}
+                    </p>
+                )}
+
+                <h3
+                    title={title}
+                    className="line-clamp-2 text-lg font-bold leading-snug
+                        text-white drop-shadow-md sm:text-xl"
+                >
+                    {title}
+                </h3>
+
                 <button
                     onClick={handleClick}
-                    className="px-4 py-2 text-xs bg-primary hover:bg-primary-dull transition rounded-full font-medium cursor-pointer"
+                    className="mt-4 flex w-full items-center justify-center
+                        gap-2 rounded-xl bg-primary px-4 py-3
+                        text-sm font-semibold text-white
+                        shadow-lg shadow-primary/20
+                        transition-all duration-300
+                        hover:bg-primary-dull hover:shadow-primary/40
+                        active:scale-[0.98]"
                 >
+                    <Ticket className="h-4 w-4" />
                     Buy Tickets
                 </button>
-
-                <p className="flex items-center gap-1 text-sm text-gray-400 mt-1 pr-1">
-                    <StarIcon className="w-4 h-4 text-primary fill-primary" />
-                    {rating}
-                </p>
             </div>
         </div>
     );
