@@ -722,16 +722,56 @@ export const createCheckoutForExistingBooking = async (req, res) => {
         const previousSession =
           await stripe.checkout.sessions.retrieve(previousSessionId);
 
-        if (
-          previousSession.payment_status === "paid" ||
-          previousSession.status === "complete"
-        ) {
-          return res.status(409).json({
-            success: false,
-            message:
-              "The previous checkout was completed. Refresh your bookings to check the payment status.",
-          });
-        }
+        if (previousSession.payment_status === "paid") {
+  // Stripe confirms that the customer has paid.
+  // Repair MongoDB if the webhook did not update the booking.
+  const paidBooking = await Booking.findById(booking._id);
+
+  if (paidBooking && !paidBooking.isPaid) {
+    const paidShow = await Show.findById(paidBooking.show);
+
+    if (!paidShow) {
+      return res.status(404).json({
+        success: false,
+        message: "Payment succeeded, but the show was not found. Contact support.",
+      });
+    }
+
+    // Mark the seats as confirmed.
+    const occupiedSeats =
+      paidShow.occupiedSeats &&
+      typeof paidShow.occupiedSeats === "object" &&
+      !Array.isArray(paidShow.occupiedSeats)
+        ? { ...paidShow.occupiedSeats }
+        : {};
+
+    for (const seat of paidBooking.bookedSeats) {
+      occupiedSeats[seat] = paidBooking.user;
+    }
+
+    paidShow.occupiedSeats = occupiedSeats;
+
+    // Remove temporary locks for these seats.
+    paidShow.seatLocks = (paidShow.seatLocks || []).filter(
+      (lock) =>
+        !(
+          lock.userId === paidBooking.user &&
+          paidBooking.bookedSeats.includes(lock.seatId)
+        )
+    );
+
+    await paidShow.save();
+
+    paidBooking.isPaid = true;
+    await paidBooking.save();
+  }
+
+  return res.status(200).json({
+    success: true,
+    paid: true,
+    message: "Payment already completed. Your booking has been updated.",
+  });
+}
 
         if (previousSession.status === "open") {
           await stripe.checkout.sessions.expire(previousSession.id);

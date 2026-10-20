@@ -297,9 +297,9 @@ const MovieDetails = () => {
         </div>
 
         <div id="dateSelect">
-          <DateSelect
-  dateTime={dateTime}
-  id={movie.id || movie.movieId || id}
+         <DateSelect
+    dateTime={dateTime}
+    id={movie._id || movie.id || id}
 />
         </div>
 
