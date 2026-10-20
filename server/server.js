@@ -16,12 +16,15 @@ import userRouter from "./routes/userRoutes.js";
 const app = express();
 const port = process.env.PORT || 3000;
 
+
 const allowedOrigins = [
   "http://localhost:5173",
   "https://quick-show-d3be.vercel.app",
   "https://quick-show-two-pink.vercel.app",
   "https://quick-show-d3be-git-quick-show-rudra-d07b.vercel.app",
+  "https://quick-show-76uynif6h-rudra-d07b.vercel.app",
 ];
+
 
 // CORS configuration
 app.use(

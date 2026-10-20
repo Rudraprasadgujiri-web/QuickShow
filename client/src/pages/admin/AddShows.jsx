@@ -26,7 +26,7 @@ const LANGUAGES = [
 const AddShows = () => {
     const { axios, getToken, user, image_base_url } = useAppContext();
 
-    const currency = import.meta.env.VITE_CURRENCY;
+    const currency = import.meta.env.VITE_CURRENCY || '₹';
 
     const [nowPlayingMovies, setNowPlayingMovies] = useState([]);
     const [selectedMovie, setSelectedMovie] = useState(null);
@@ -37,14 +37,12 @@ const AddShows = () => {
     const [city, setCity] = useState('');
     const [theatre, setTheatre] = useState('');
 
-    // Multiple language selection
     const [selectedLanguages, setSelectedLanguages] = useState(['Hindi']);
     const [customLanguage, setCustomLanguage] = useState('');
 
     const [addingShow, setAddingShow] = useState(false);
     const [loadingMovies, setLoadingMovies] = useState(true);
 
-    // Select or deselect a language
     const toggleLanguage = (lang) => {
         setSelectedLanguages((previous) =>
             previous.includes(lang)
@@ -53,7 +51,7 @@ const AddShows = () => {
         );
     };
 
-    // Fetch movies from the backend
+    // Fetch movies available from the backend
     useEffect(() => {
         let cancelled = false;
 
@@ -108,8 +106,7 @@ const AddShows = () => {
                         );
 
                         const retryable =
-                            !status ||
-                            [502, 503, 504].includes(status);
+                            !status || [502, 503, 504].includes(status);
 
                         if (!retryable || attempt === 3) {
                             throw error;
@@ -200,6 +197,8 @@ const AddShows = () => {
 
     // Submit show details for all selected languages
     const handleSubmit = async () => {
+        if (addingShow) return;
+
         const price = Number(showPrice);
 
         const finalLanguages = [
@@ -229,35 +228,18 @@ const AddShows = () => {
             return;
         }
 
-        if (selectedLanguages.length === 0) {
+        if (selectedLanguages.length === 0 || finalLanguages.length === 0) {
             toast.error('Please select at least one language.');
             return;
         }
 
-        if (
-            selectedLanguages.includes('Other') &&
-            !customLanguage.trim()
-        ) {
+        if (selectedLanguages.includes('Other') && !customLanguage.trim()) {
             toast.error('Please enter the custom language name.');
-            return;
-        }
-
-        if (finalLanguages.length === 0) {
-            toast.error('Please select at least one language.');
             return;
         }
 
         if (finalLanguages.some((lang) => lang.length > 50)) {
             toast.error('Language names cannot exceed 50 characters.');
-            return;
-        }
-
-        const hasShowTimes = Object.values(dateTimeSelection).some(
-            (times) => times.length > 0
-        );
-
-        if (!hasShowTimes) {
-            toast.error('Please select at least one showtime.');
             return;
         }
 
@@ -270,17 +252,41 @@ const AddShows = () => {
             return;
         }
 
+        // IMPORTANT: Backend expects { date, time: [...] }, not { date, times: [...] }
+        const showsInput = Object.entries(dateTimeSelection)
+            .filter(
+                ([date, times]) =>
+                    Boolean(date) &&
+                    Array.isArray(times) &&
+                    times.length > 0
+            )
+            .map(([date, times]) => ({
+                date,
+                time: times,
+            }));
+
+        if (
+            showsInput.length === 0 ||
+            showsInput.some(
+                (show) =>
+                    !show.date ||
+                    !Array.isArray(show.time) ||
+                    show.time.length === 0
+            )
+        ) {
+            toast.error('Please select at least one valid showtime.');
+            return;
+        }
+
         try {
             setAddingShow(true);
 
-            const showsInput = Object.entries(dateTimeSelection).map(
-                ([date, times]) => ({
-                    date,
-                    times,
-                })
-            );
-
             const token = await getToken();
+
+            if (!token) {
+                toast.error('Your session has expired. Please log in again.');
+                return;
+            }
 
             // Create shows separately for each selected language
             for (const selectedLanguage of finalLanguages) {
@@ -293,12 +299,15 @@ const AddShows = () => {
                     language: selectedLanguage,
                 };
 
+                console.log('Submitting show payload:', payload);
+
                 const { data } = await axios.post(
                     '/api/show/add',
                     payload,
                     {
                         headers: {
                             Authorization: `Bearer ${token}`,
+                            'Content-Type': 'application/json',
                         },
                     }
                 );
@@ -315,7 +324,7 @@ const AddShows = () => {
                 `Shows added successfully for ${finalLanguages.length} language(s).`
             );
 
-            // Keep movie, city, and theatre for the next entry
+            // Keep movie, city, and theatre selected for the next entry
             setDateTimeSelection({});
             setDateTimeInput('');
             setShowPrice('');
@@ -547,13 +556,13 @@ const AddShows = () => {
                         {selectedLanguages.length === 0
                             ? 'None selected'
                             : selectedLanguages
-                                  .map((lang) =>
-                                      lang === 'Other'
-                                          ? customLanguage.trim() ||
-                                            'Enter a language'
-                                          : lang
-                                  )
-                                  .join(', ')}
+                                .map((lang) =>
+                                    lang === 'Other'
+                                        ? customLanguage.trim() ||
+                                          'Enter a language'
+                                        : lang
+                                )
+                                .join(', ')}
                     </p>
                 </div>
             </div>
