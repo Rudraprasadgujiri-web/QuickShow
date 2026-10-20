@@ -1,23 +1,64 @@
 
-import mongoose from 'mongoose';
+import mongoose from "mongoose";
+
+const cacheKey = "mongooseCache";
+
+if (!globalThis[cacheKey]) {
+  globalThis[cacheKey] = {
+    connection: null,
+    promise: null,
+  };
+}
+
+const cached = globalThis[cacheKey];
 
 const connectDB = async () => {
-    try {
-        console.log(
-            "MONGODB_URI loaded:",
-            Boolean(process.env.MONGODB_URI)
-        );
+  const mongoUri = process.env.MONGODB_URI;
 
-        await mongoose.connect(process.env.MONGODB_URI);
+  if (!mongoUri) {
+    throw new Error("MONGODB_URI is missing from environment variables");
+  }
 
-        console.log('MongoDB connected successfully');
-    } catch (error) {
-        console.error(
-            'MongoDB connection failed:',
-            error.message
-        );
-        process.exit(1);
-    }
+  // Already connected.
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  // Clear a stale connection attempt after disconnection.
+  if (mongoose.connection.readyState === 0) {
+    cached.connection = null;
+    cached.promise = null;
+  }
+
+  // Reuse an in-progress connection attempt.
+  if (!cached.promise) {
+    cached.promise = mongoose
+      .connect(mongoUri, {
+        serverSelectionTimeoutMS: 15000,
+        bufferCommands: false,
+      })
+      .then(() => {
+        cached.connection = mongoose.connection;
+
+        console.log("MongoDB connected successfully");
+
+        return cached.connection;
+      })
+      .catch((error) => {
+        cached.connection = null;
+        cached.promise = null;
+
+        console.error("MongoDB connection failed:", {
+          name: error.name,
+          message: error.message,
+          code: error.code,
+        });
+
+        throw error;
+      });
+  }
+
+  return cached.promise;
 };
 
 export default connectDB;

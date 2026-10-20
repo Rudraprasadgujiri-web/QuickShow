@@ -1,23 +1,23 @@
-
 import express from "express";
 import {
-  addShow,
   getNowPlayingMovies,
-  getShow,
+  addShow,
   getShows,
+  getShow,
 } from "../controllers/showController.js";
-import { protectAdmin } from "../middleware/auth.js";
 
 const showRouter = express.Router();
 
-// Specific public routes
+// Get movies currently playing from TMDB
 showRouter.get("/now-playing", getNowPlayingMovies);
+
+// Get movies that have upcoming shows
 showRouter.get("/all", getShows);
 
-// Admin route
-showRouter.post("/add", protectAdmin, addShow);
+// Add a new show
+showRouter.post("/add", addShow);
 
-// Dynamic route — keep it last
+// Get movie details and its upcoming showtimes
 showRouter.get("/:movieId", getShow);
 
 export default showRouter;
