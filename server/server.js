@@ -5,7 +5,7 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import { clerkMiddleware } from "@clerk/express";
-
+import trailerRouter from "./routes/trailerRoutes.js";
 import connectDB from "./configs/db.js";
 
 import showRouter from "./routes/showRoutes.js";
@@ -82,6 +82,8 @@ app.use("/api/show", ensureDB, showRouter);
 app.use("/api/booking", ensureDB, bookingRouter);
 app.use("/api/admin", ensureDB, adminRouter);
 app.use("/api/user", ensureDB, userRouter);
+// TMDB movie trailers
+app.use("/api/trailers", trailerRouter);
 
 // Root route
 app.get("/", (req, res) => {

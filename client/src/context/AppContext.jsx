@@ -4,6 +4,7 @@ import {
     useContext,
     useCallback,
     useEffect,
+    useMemo,
     useState,
 } from "react";
 
@@ -53,6 +54,11 @@ const normalizeShow = (show) => {
         movie: normalizeMovie(show.movie),
     };
 };
+
+const normalizeText = (value) =>
+    typeof value === "string"
+        ? value.trim().toLowerCase()
+        : "";
 
 export const AppProvider = ({ children }) => {
     const [isAdmin, setIsAdmin] = useState(false);
@@ -132,6 +138,7 @@ export const AppProvider = ({ children }) => {
 
         try {
             const headers = await getAuthHeaders();
+
             const { data } = await axios.get(
                 "/api/admin/is-admin",
                 { headers }
@@ -193,6 +200,7 @@ export const AppProvider = ({ children }) => {
             );
         } catch (error) {
             console.error("Country API error:", error.message);
+
             setLocationError(
                 "Could not load countries. Please try again."
             );
@@ -227,7 +235,9 @@ export const AppProvider = ({ children }) => {
             );
         } catch (error) {
             console.error("City API error:", error.message);
+
             setCities([]);
+
             setLocationError(
                 "Could not load cities. Please try again."
             );
@@ -240,6 +250,7 @@ export const AppProvider = ({ children }) => {
         if (!city || !country) return;
 
         const nextLocation = { city, country };
+
         setSelectedLocation(nextLocation);
 
         try {
@@ -258,7 +269,8 @@ export const AppProvider = ({ children }) => {
 
             if (data.success) {
                 const normalizedShows = (data.shows || [])
-                    .map(normalizeShow);
+                    .map(normalizeShow)
+                    .filter(Boolean);
 
                 setShows(normalizedShows);
             } else {
@@ -275,6 +287,37 @@ export const AppProvider = ({ children }) => {
             });
         }
     }, []);
+
+    // Show records for the currently selected city and country.
+    // The country check is applied when a show contains country data.
+    const cityShows = useMemo(() => {
+        const selectedCity = normalizeText(selectedLocation.city);
+        const selectedCountry = normalizeText(selectedLocation.country);
+
+        if (!selectedCity) return [];
+
+        return shows.filter((show) => {
+            const showCity = normalizeText(
+                show.city || show.location?.city
+            );
+
+            const showCountry = normalizeText(
+                show.country || show.location?.country
+            );
+
+            if (!showCity || showCity !== selectedCity) {
+                return false;
+            }
+
+            // Existing show records may only store city.
+            // If country is stored, require it to match as well.
+            if (showCountry && showCountry !== selectedCountry) {
+                return false;
+            }
+
+            return true;
+        });
+    }, [shows, selectedLocation.city, selectedLocation.country]);
 
     const fetchFavoriteMovies = useCallback(async () => {
         if (!isAuthLoaded || !isUserLoaded) return;
@@ -294,7 +337,9 @@ export const AppProvider = ({ children }) => {
 
             if (data.success) {
                 setFavoriteMovies(
-                    (data.movies || []).map(normalizeMovie).filter(Boolean)
+                    (data.movies || [])
+                        .map(normalizeMovie)
+                        .filter(Boolean)
                 );
             } else {
                 console.error(
@@ -327,7 +372,7 @@ export const AppProvider = ({ children }) => {
 
     useEffect(() => {
         fetchShows();
-    }, [fetchShows]);
+    }, [fetchShows, location.pathname]);
 
     useEffect(() => {
         if (!isAuthLoaded || !isUserLoaded) return;
@@ -355,6 +400,7 @@ export const AppProvider = ({ children }) => {
         isAdminLoading,
         fetchIsAdmin,
         shows,
+        cityShows,
         favoriteMovies,
         fetchFavoriteMovies,
         fetchShows,

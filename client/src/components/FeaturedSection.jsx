@@ -1,123 +1,150 @@
 
-import React from 'react';
-import { StarIcon } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { useAppContext } from '../context/AppContext';
+import React, { useMemo } from "react";
+import { ArrowRight, Clapperboard } from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { useAppContext } from "../context/AppContext";
+import MovieCard from "./MovieCard";
 
-const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p/w500';
+const FeaturedSection = () => {
+  const navigate = useNavigate();
 
-const MovieCard = ({ movie }) => {
-    const navigate = useNavigate();
-    const { image_base_url } = useAppContext();
+  const { cityShows, selectedLocation } = useAppContext();
 
-    if (!movie) return null;
+  // Get unique movies with upcoming shows in the selected city
+  const featuredMovies = useMemo(() => {
+    const uniqueMovies = new Map();
+    const now = Date.now();
 
-    const movieData =
-        typeof movie.movie === 'object' && movie.movie !== null
-            ? movie.movie
-            : movie;
+    for (const show of cityShows || []) {
+      if (!show.movie || typeof show.movie !== "object") {
+        continue;
+      }
 
-    const title =
-        movieData.title ||
-        movieData.original_title ||
-        movieData.name ||
-        'Untitled';
+      const showTime = new Date(show.showDateTime).getTime();
 
-    const movieId =
-        movieData._id ??
-        movieData.id ??
-        movieData.movieId ??
-        (typeof movie.movie === 'string' ? movie.movie : null);
+      if (!Number.isFinite(showTime) || showTime < now) {
+        continue;
+      }
 
-    const posterPath =
-        movieData.poster_path ||
-        movieData.posterPath ||
-        movieData.poster ||
-        movieData.backdrop_path ||
-        movieData.backdropPath;
+      const movie = show.movie;
 
-    const imageBase = (
-        image_base_url || TMDB_IMAGE_BASE
-    ).replace(/\/+$/, '');
+      const movieId =
+        movie._id ??
+        movie.id ??
+        movie.tmdbId;
 
-    const imageUrl = posterPath
-        ? posterPath.startsWith('http')
-            ? posterPath
-            : `${imageBase}/${posterPath.replace(/^\/+/, '')}`
-        : '/placeholder.png';
+      if (!movieId) continue;
 
-    const ratingValue = Number(
-        movieData.vote_average ?? movieData.voteAverage
-    );
+      const key = String(movieId);
 
-    const rating = Number.isFinite(ratingValue)
-        ? ratingValue.toFixed(1)
-        : 'N/A';
+      if (!uniqueMovies.has(key)) {
+        uniqueMovies.set(key, movie);
+      }
+    }
 
-    const handleClick = () => {
-        if (!movieId) {
-            console.error('Movie ID is missing:', movie);
-            return;
-        }
+    return Array.from(uniqueMovies.values()).slice(0, 8);
+  }, [cityShows]);
 
-        navigate(`/movies/${encodeURIComponent(String(movieId))}`);
-        window.scrollTo(0, 0);
-    };
+  const handleViewAll = () => {
+    navigate("/movies");
+    window.scrollTo(0, 0);
+  };
 
-    return (
-<div
-    className="group relative w-full max-w-[264px] aspect-[2/3]
-        overflow-hidden rounded-xl bg-gray-900
-        shadow-lg shadow-black/30
-        transition-all duration-300
-        hover:-translate-y-1 hover:shadow-xl"
->
-    <img
-        src={imageUrl}
-        alt={title}
-        loading="lazy"
-        onClick={handleClick}
-        onError={(event) => {
-            const img = event.currentTarget;
+  return (
+    <section
+      className="w-full bg-[#09090b] px-5
+        py-12 sm:px-8 md:px-16
+        lg:px-24 xl:px-36"
+    >
+      {/* Section heading */}
+      <div
+        className="mb-8 flex flex-wrap
+          items-center justify-between gap-4"
+      >
+        <div>
+          <p
+            className="mb-2 text-xs font-semibold
+              uppercase tracking-[0.2em]
+              text-primary"
+          >
+            Quick Show
+          </p>
 
-            if (!img.dataset.fallbackApplied) {
-                img.dataset.fallbackApplied = 'true';
-                img.src = '/placeholder.png';
-            }
-        }}
-        className="absolute left-0 top-0 block h-full w-full
-            cursor-pointer object-cover object-center"
-    />
+          <h2
+            className="text-2xl font-bold
+              text-white sm:text-3xl"
+          >
+            Now Showing in {selectedLocation.city}
+          </h2>
 
-    {/* Gradient over the full poster */}
-    <div
-        className="pointer-events-none absolute inset-0
-            bg-gradient-to-t from-black/95 via-transparent to-black/10"
-    />
+          <p className="mt-2 text-sm text-gray-400">
+            Discover movies playing near your selected city.
+          </p>
+        </div>
 
-    {/* Rating */}
-    <div className="absolute right-3 top-3 flex items-center gap-1
-        rounded-full bg-black/70 px-2.5 py-1 text-sm text-white">
-        <StarIcon className="h-4 w-4 fill-yellow-400 text-yellow-400" />
-        {rating}
-    </div>
+        {featuredMovies.length > 0 && (
+          <button
+            type="button"
+            onClick={handleViewAll}
+            className="flex items-center gap-2
+              text-sm font-medium text-primary
+              transition hover:opacity-80"
+          >
+            View All
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        )}
+      </div>
 
-    {/* Details at the bottom of the poster */}
-    <div className="absolute inset-x-0 bottom-0 z-10 p-4">
-        <h3 className="truncate text-lg font-semibold text-white">
-            {title}
-        </h3>
-
-        <button
-            onClick={handleClick}
-            className="mt-3 w-full rounded-lg bg-primary px-4 py-2.5
-                text-sm font-medium text-white transition
-                hover:bg-primary-dull"
+      {/* Movie cards */}
+      {featuredMovies.length > 0 ? (
+        <div
+          className="grid grid-cols-2 gap-4
+            sm:gap-6 md:grid-cols-3
+            lg:grid-cols-4 xl:grid-cols-4"
         >
-            Buy Tickets
-        </button>
-    </div>
-</div>    );
+          {featuredMovies.map((movie) => (
+            <MovieCard
+              key={String(
+                movie._id ?? movie.id ?? movie.tmdbId
+              )}
+              movie={movie}
+            />
+          ))}
+        </div>
+      ) : (
+        <div
+          className="flex min-h-[260px]
+            flex-col items-center
+            justify-center rounded-2xl
+            border border-white/10
+            bg-white/[0.03] px-6 py-10
+            text-center"
+        >
+          <Clapperboard
+            className="mb-4 h-12 w-12
+              text-gray-500"
+          />
+
+          <h3
+            className="text-lg font-semibold
+              text-white"
+          >
+            No movies available in {selectedLocation.city}
+          </h3>
+
+          <p
+            className="mt-2 max-w-md
+              text-sm leading-6 text-gray-400"
+          >
+            There are currently no upcoming movie
+            shows scheduled in this city.
+            Please choose another city or check back later.
+          </p>
+        </div>
+      )}
+    </section>
+  );
 };
 
-export default MovieCard;
+export default FeaturedSection;
