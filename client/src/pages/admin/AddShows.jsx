@@ -7,6 +7,8 @@ import {
     DeleteIcon,
     StarIcon,
     Languages,
+    Search,
+    X,
 } from "lucide-react";
 import { kConverter } from "../../lib/kConverter";
 import { useAppContext } from "../../context/AppContext";
@@ -43,6 +45,13 @@ const AddShows = () => {
     const [addingShow, setAddingShow] = useState(false);
     const [loadingMovies, setLoadingMovies] = useState(true);
     const [loadError, setLoadError] = useState("");
+    const [movieQuery, setMovieQuery] = useState("");
+    const [searchResults, setSearchResults] = useState([]);
+    const [searchLoading, setSearchLoading] = useState(false);
+    const [searchError, setSearchError] = useState("");
+    const [searchPage, setSearchPage] = useState(1);
+    const [totalSearchPages, setTotalSearchPages] = useState(1);
+
 
     // Fetch movies from the backend.
     useEffect(() => {
@@ -116,6 +125,56 @@ const AddShows = () => {
             cancelled = true;
         };
     }, [user, axios, getToken]);
+
+    // Debounced TMDB movie search. Requests are authenticated just like Now Playing.
+    useEffect(() => {
+        const query = movieQuery.trim();
+        if (!user || query.length < 2) {
+            setSearchResults([]);
+            setSearchError("");
+            setSearchLoading(false);
+            setTotalSearchPages(1);
+            return;
+        }
+
+        let cancelled = false;
+        const timer = setTimeout(async () => {
+            setSearchLoading(true);
+            setSearchError("");
+            try {
+                const token = await getToken();
+                if (!token) throw new Error("Please log in again.");
+                const { data } = await axios.get("/api/show/search", {
+                    params: { query, page: searchPage },
+                    headers: { Authorization: `Bearer ${token}` },
+                });
+                if (!data?.success) {
+                    throw new Error(data?.message || "Movie search failed.");
+                }
+                if (!cancelled) {
+                    setSearchResults(data.movies || []);
+                    setTotalSearchPages(data.totalPages || 1);
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    setSearchResults([]);
+                    setSearchError(
+                        error.response?.data?.message || error.message || "Movie search failed."
+                    );
+                }
+            } finally {
+                if (!cancelled) setSearchLoading(false);
+            }
+        }, 400);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [movieQuery, searchPage, user, axios, getToken]);
+
+    const searching = movieQuery.trim().length >= 2;
+    const displayedMovies = searching ? searchResults : nowPlayingMovies;
 
     // Toggle a language on or off.
     const toggleLanguage = (language) => {
@@ -404,7 +463,7 @@ const AddShows = () => {
         );
     }
 
-    if (nowPlayingMovies.length === 0) {
+    if (nowPlayingMovies.length === 0 && loadError) {
         return (
             <div className="p-6">
                 <Title text1="Add" text2="Shows" />
@@ -429,14 +488,56 @@ const AddShows = () => {
         <div className="pb-10">
             <Title text1="Add" text2="Shows" />
 
-            <p className="mt-10 text-lg font-medium">
-                Now Playing Movies
+            <div className="mt-8 max-w-2xl">
+                <label htmlFor="movie-search" className="mb-2 block text-sm font-medium">
+                    Search Any Movie on TMDB
+                </label>
+                <div className="flex items-center gap-3 rounded-lg border border-gray-700 bg-white/5 px-4 py-3 focus-within:border-primary">
+                    <Search className="h-5 w-5 shrink-0 text-gray-400" />
+                    <input
+                        id="movie-search"
+                        type="search"
+                        value={movieQuery}
+                        onChange={(event) => {
+                            setMovieQuery(event.target.value);
+                            setSearchPage(1);
+                        }}
+                        maxLength={100}
+                        placeholder="Search Hindi, Marathi, Hollywood movies..."
+                        className="w-full bg-transparent text-sm outline-none"
+                    />
+                    {movieQuery && (
+                        <button
+                            type="button"
+                            onClick={() => { setMovieQuery(""); setSearchPage(1); }}
+                            aria-label="Clear movie search"
+                            className="text-gray-400 hover:text-white"
+                        >
+                            <X size={18} />
+                        </button>
+                    )}
+                </div>
+                <p className="mt-2 text-xs text-gray-400">
+                    Enter at least 2 characters. Select a result to schedule its shows.
+                </p>
+            </div>
+
+            <p className="mt-8 text-lg font-medium">
+                {searching ? `Search Results for “${movieQuery.trim()}”` : "Now Playing Movies"}
             </p>
+
+            {searchLoading && <p className="mt-3 text-sm text-gray-400">Searching movies...</p>}
+            {searchError && <p className="mt-3 text-sm text-red-400">{searchError}</p>}
+            {!searchLoading && !searchError && displayedMovies.length === 0 && (
+                <p className="mt-3 text-sm text-gray-400">
+                    {searching ? "No matching movies found. Try another title." : "No now-playing movies found. Search for a movie above."}
+                </p>
+            )}
 
             {/* Movie selection */}
             <div className="overflow-x-auto pb-4">
                 <div className="group mt-4 flex w-max flex-wrap gap-4">
-                    {nowPlayingMovies.map((movie) => (
+                    {displayedMovies.map((movie) => (
                         <button
                             type="button"
                             key={movie.id}
@@ -497,6 +598,34 @@ const AddShows = () => {
                     ))}
                 </div>
             </div>
+
+            {searching && !searchLoading && totalSearchPages > 1 && (
+                <div className="mt-3 flex items-center gap-3 text-sm">
+                    <button
+                        type="button"
+                        disabled={searchPage <= 1}
+                        onClick={() => setSearchPage((page) => page - 1)}
+                        className="rounded-lg border border-gray-700 px-3 py-2 disabled:opacity-40"
+                    >
+                        Previous
+                    </button>
+                    <span>Page {searchPage} of {totalSearchPages}</span>
+                    <button
+                        type="button"
+                        disabled={searchPage >= totalSearchPages}
+                        onClick={() => setSearchPage((page) => page + 1)}
+                        className="rounded-lg border border-gray-700 px-3 py-2 disabled:opacity-40"
+                    >
+                        Next
+                    </button>
+                </div>
+            )}
+
+            {selectedMovie !== null && (
+                <p className="mt-3 text-sm text-green-400">
+                    Selected TMDB movie ID: {selectedMovie}
+                </p>
+            )}
 
             {/* City */}
             <div className="mt-8 max-w-xl">
