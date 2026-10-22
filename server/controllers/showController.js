@@ -1,7 +1,6 @@
-
 import mongoose from "mongoose";
 import Movie from "../models/Movie.js";
-import Show from "../models/Show.js";
+import Show, { SPECIAL_FORMATS } from "../models/Show.js";
 import { inngest } from "../inngest/index.js";
 import { tmdbGet } from "../utils/tmdbClient.js";
 
@@ -358,6 +357,7 @@ export const addShow = async (req, res) => {
       theatre,
       language,
       format = "2D",
+      specialFormats = [],
       seatCategories,
     } = req.body || {};
 
@@ -379,6 +379,24 @@ export const addShow = async (req, res) => {
         success: false,
         message:
           "Provide a valid movieId, showtimes, INR price, city, theatre, language and format.",
+      });
+    }
+
+    // Special presentation features are optional for older clients.
+    // Validate them before creating any movie or show documents.
+    if (
+      !Array.isArray(specialFormats) ||
+      specialFormats.some(
+        (feature) =>
+          typeof feature !== "string" ||
+          !SPECIAL_FORMATS.includes(feature)
+      ) ||
+      new Set(specialFormats).size !== specialFormats.length
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Invalid special formats. Select unique values from Dolby Atmos, Laser, 4K and Dolby.",
       });
     }
 
@@ -494,6 +512,7 @@ export const addShow = async (req, res) => {
           theatre: theatre.trim(),
           language: language.trim(),
           format: format.toUpperCase(),
+          specialFormats: [...specialFormats],
           occupiedSeats: {},
           seatLocks: [],
         });

@@ -32,6 +32,7 @@ const LANGUAGES = [
 ];
 
 const FORMATS = ["2D", "3D", "IMAX", "4DX"];
+const SPECIAL_FORMATS = ["Dolby Atmos", "Laser", "4K", "Dolby"];
 
 const CATEGORY_CONFIG = [
   {
@@ -112,12 +113,21 @@ const AddShows = () => {
   const [city, setCity] = useState("");
   const [theatre, setTheatre] = useState("");
   const [selectedFormats, setSelectedFormats] = useState(["2D"]);
+  const [selectedSpecialFormats, setSelectedSpecialFormats] = useState([]);
 
   const toggleFormat = (format) => {
     setSelectedFormats((previous) =>
       previous.includes(format)
         ? previous.filter((item) => item !== format)
         : [...previous, format]
+    );
+  };
+
+  const toggleSpecialFormat = (feature) => {
+    setSelectedSpecialFormats((previous) =>
+      previous.includes(feature)
+        ? previous.filter((item) => item !== feature)
+        : [...previous, feature]
     );
   };
 
@@ -575,6 +585,7 @@ const AddShows = () => {
             theatre: theatre.trim(),
             language: selectedLanguage,
             format: selectedFormat,
+            specialFormats: [...selectedSpecialFormats],
           };
 
           const { data } = await axios.post(
@@ -609,6 +620,7 @@ const AddShows = () => {
       setSeatPrices({ ...initialPrices });
       setSelectedLanguages(["Hindi"]);
       setSelectedFormats(["2D"]);
+      setSelectedSpecialFormats([]);
       setCustomLanguage("");
     } catch (error) {
       console.error(
@@ -994,6 +1006,44 @@ const AddShows = () => {
         </div>
       </div>
 
+      {/* Special presentation and sound features */}
+      <div className="mt-8 max-w-2xl">
+        <div className="mb-3 flex items-center gap-2">
+          <MonitorPlay className="h-5 w-5 text-primary" />
+          <h2 className="font-semibold">Special Formats & Features</h2>
+        </div>
+        <p className="mb-4 text-sm text-gray-400">
+          Select only features supported by this theatre and screening.
+          These apply to each selected language and screening format.
+        </p>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {SPECIAL_FORMATS.map((feature) => {
+            const checked = selectedSpecialFormats.includes(feature);
+            return (
+              <label
+                key={feature}
+                className={`flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-3 text-sm transition ${
+                  checked
+                    ? "border-primary bg-primary/15 text-white"
+                    : "border-gray-700 bg-white/5 text-gray-300 hover:border-primary/60"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleSpecialFormat(feature)}
+                  className="h-4 w-4 accent-pink-500"
+                />
+                <span>{feature}</span>
+              </label>
+            );
+          })}
+        </div>
+        <p className="mt-3 text-xs text-gray-400">
+          Selected: {selectedSpecialFormats.join(", ") || "None"}
+        </p>
+      </div>
+
       {/* Base ticket price */}
       <div className="mt-8 max-w-xl">
         <label
@@ -1230,6 +1280,10 @@ const AddShows = () => {
 
           <p>
             Currency: <strong>INR (₹)</strong>
+          </p>
+
+          <p>
+            Special features: <strong>{selectedSpecialFormats.join(", ") || "None"}</strong>
           </p>
 
           <p>

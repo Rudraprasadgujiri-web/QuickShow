@@ -7,6 +7,10 @@ import {
   MapPin,
   MonitorPlay,
   Ticket,
+  ChevronDown,
+  Search,
+  SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
@@ -32,6 +36,16 @@ const normalizeLanguage = (value) => {
 const normalizeFormat = (value) =>
   String(value || '2D').trim().toUpperCase()
 
+const SPECIAL_FORMATS = ['Dolby Atmos', 'Laser', '4K', 'Dolby']
+const normalizeFeature = (value) => String(value || '').trim().toLowerCase()
+const readSpecialFormats = (item) => {
+  const raw = item.specialFormats ?? item.special_features ?? item.features ?? item.amenities ?? []
+  return (Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [])
+    .map((feature) => typeof feature === 'string' ? feature : feature?.name)
+    .filter(Boolean)
+    .map((feature) => String(feature).trim())
+}
+
 const getDateKey = (date) =>
   [
     date.getFullYear(),
@@ -52,6 +66,30 @@ const DateSelect = ({
   const [selectedLanguage, setSelectedLanguage] = useState('')
   const [selectedFormat, setSelectedFormat] = useState('')
   const [selectedShowId, setSelectedShowId] = useState('')
+  const [priceRange, setPriceRange] = useState('all')
+  const [specialFormats, setSpecialFormats] = useState([])
+  const [preferredTime, setPreferredTime] = useState('any')
+  const [sortBy, setSortBy] = useState('earliest')
+  const [theatreFilter, setTheatreFilter] = useState('all')
+  const [searchTerm, setSearchTerm] = useState('')
+  const [openSpecialFormats, setOpenSpecialFormats] = useState(false)
+
+  const resetFilters = () => {
+    setPriceRange('all')
+    setSpecialFormats([])
+    setPreferredTime('any')
+    setSortBy('earliest')
+    setTheatreFilter('all')
+    setSearchTerm('')
+    setSelectedShowId('')
+  }
+
+  const toggleSpecialFormat = (name) => {
+    setSpecialFormats((current) =>
+      current.includes(name) ? current.filter((value) => value !== name) : [...current, name]
+    )
+    setSelectedShowId('')
+  }
 
   const allShows = useMemo(() => {
     const normalizeShow = (item, fallbackDate = '') => {
@@ -85,6 +123,7 @@ const DateSelect = ({
         ),
         city: String(item.city || '').trim(),
         theatre: String(item.theatre || '').trim(),
+        specialFormats: readSpecialFormats(item),
       }
     }
 
@@ -174,9 +213,38 @@ const DateSelect = ({
         const formatMatches =
           !selectedFormat || item.format === selectedFormat
 
-        return languageMatches && formatMatches
+        const price = Number(item.showPrice)
+        const priceMatches = priceRange === 'all' || (
+          Number.isFinite(price) && item.showPrice != null && (
+            (priceRange === 'under200' && price < 200) ||
+            (priceRange === '200to400' && price >= 200 && price <= 400) ||
+            (priceRange === 'over400' && price > 400)
+          )
+        )
+        const hour = new Date(item.timestamp).getHours()
+        const timeMatches = preferredTime === 'any' || (
+          (preferredTime === 'morning' && hour >= 5 && hour < 12) ||
+          (preferredTime === 'afternoon' && hour >= 12 && hour < 17) ||
+          (preferredTime === 'evening' && hour >= 17 && hour < 21) ||
+          (preferredTime === 'night' && (hour >= 21 || hour < 5))
+        )
+        const features = item.specialFormats.map(normalizeFeature)
+        const specialMatches = specialFormats.length === 0 ||
+          specialFormats.every((feature) => features.includes(normalizeFeature(feature)))
+        const theatreMatches = theatreFilter === 'all' || item.theatre === theatreFilter
+        const searchMatches = !searchTerm.trim() ||
+          `${item.theatre} ${item.city} ${item.language} ${item.format}`
+            .toLowerCase().includes(searchTerm.trim().toLowerCase())
+        return languageMatches && formatMatches && priceMatches &&
+          timeMatches && specialMatches && theatreMatches && searchMatches
       }),
-    [upcomingShows, selectedLanguage, selectedFormat]
+    [upcomingShows, selectedLanguage, selectedFormat, priceRange,
+      specialFormats, preferredTime, theatreFilter, searchTerm]
+  )
+
+  const theatreOptions = useMemo(() =>
+    [...new Set(upcomingShows.map((item) => item.theatre).filter(Boolean))].sort(),
+    [upcomingShows]
   )
 
   const dates = useMemo(
@@ -196,8 +264,12 @@ const DateSelect = ({
     () =>
       filteredShows
         .filter((item) => item.dateKey === selectedDate)
-        .sort((a, b) => a.timestamp - b.timestamp),
-    [filteredShows, selectedDate]
+        .sort((a, b) => {
+          if (sortBy === 'price-low') return Number(a.showPrice ?? Infinity) - Number(b.showPrice ?? Infinity)
+          if (sortBy === 'price-high') return Number(b.showPrice ?? -Infinity) - Number(a.showPrice ?? -Infinity)
+          return a.timestamp - b.timestamp
+        }),
+    [filteredShows, selectedDate, sortBy]
   )
 
   useEffect(() => {
@@ -248,6 +320,94 @@ const DateSelect = ({
           </div>
           <p className="mt-2 text-sm text-gray-400">
             Choose your language, format, date and showtime.
+          </p>
+        </div>
+
+        {/* SHOWTIME FILTER BAR */}
+        <div className="mb-7 rounded-xl border border-white/10 bg-[#1d293c] p-3 sm:p-4">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h3 className="flex items-center gap-2 text-sm font-semibold">
+              <SlidersHorizontal className="h-4 w-4 text-primary" /> Filter Showtimes
+            </h3>
+            <button type="button" onClick={resetFilters}
+              className="flex items-center gap-1 text-xs text-pink-400 hover:text-pink-300">
+              <RotateCcw className="h-3.5 w-3.5" /> Reset
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="flex flex-col gap-1 text-xs text-gray-400">
+              Price Range
+              <select value={priceRange} onChange={(e) => setPriceRange(e.target.value)}
+                className="w-full rounded-lg border border-white/15 bg-[#141419] px-3 py-2.5 text-sm text-white">
+                <option value="all">All prices</option>
+                <option value="under200">Under ₹200</option>
+                <option value="200to400">₹200–₹400</option>
+                <option value="over400">Above ₹400</option>
+              </select>
+            </label>
+            <div className="relative">
+              <span className="mb-1 block text-xs text-gray-400">Special Formats</span>
+              <button type="button" aria-expanded={openSpecialFormats}
+                onClick={() => setOpenSpecialFormats((current) => !current)}
+                className="flex w-full items-center justify-between rounded-lg border border-white/15 bg-[#141419] px-3 py-2.5 text-left text-sm">
+                {specialFormats.length ? `${specialFormats.length} selected` : 'All special formats'}
+                <ChevronDown className={`h-4 w-4 transition ${openSpecialFormats ? 'rotate-180' : ''}`} />
+              </button>
+              {openSpecialFormats && (
+                <div className="absolute left-0 top-full z-30 mt-1 w-full min-w-[190px] rounded-lg border border-white/15 bg-[#222c40] p-2 shadow-2xl">
+                  {SPECIAL_FORMATS.map((feature) => (
+                    <label key={feature} className="flex cursor-pointer items-center justify-between gap-4 rounded-md px-2 py-2 text-sm hover:bg-white/5">
+                      <span>{feature}</span>
+                      <input type="checkbox" checked={specialFormats.includes(feature)}
+                        onChange={() => toggleSpecialFormat(feature)} className="h-4 w-4 accent-pink-500" />
+                    </label>
+                  ))}
+                  <p className="px-2 pb-1 pt-2 text-[11px] text-gray-400">
+                    Only shows tagged with selected features will appear.
+                  </p>
+                </div>
+              )}
+            </div>
+            <label className="flex flex-col gap-1 text-xs text-gray-400">
+              Preferred Time
+              <select value={preferredTime} onChange={(e) => setPreferredTime(e.target.value)}
+                className="w-full rounded-lg border border-white/15 bg-[#141419] px-3 py-2.5 text-sm text-white">
+                <option value="any">Any time</option>
+                <option value="morning">Morning (5 AM–12 PM)</option>
+                <option value="afternoon">Afternoon (12–5 PM)</option>
+                <option value="evening">Evening (5–9 PM)</option>
+                <option value="night">Night (9 PM–5 AM)</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-gray-400">
+              Sort By
+              <select value={sortBy} onChange={(e) => setSortBy(e.target.value)}
+                className="w-full rounded-lg border border-white/15 bg-[#141419] px-3 py-2.5 text-sm text-white">
+                <option value="earliest">Earliest show</option>
+                <option value="price-low">Price: Low to High</option>
+                <option value="price-high">Price: High to Low</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-gray-400">
+              Other Filters · Theatre
+              <select value={theatreFilter} onChange={(e) => setTheatreFilter(e.target.value)}
+                className="w-full rounded-lg border border-white/15 bg-[#141419] px-3 py-2.5 text-sm text-white">
+                <option value="all">All theatres</option>
+                {theatreOptions.map((theatre) => <option key={theatre} value={theatre}>{theatre}</option>)}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-gray-400 sm:col-span-2 lg:col-span-3">
+              Search theatre or show
+              <span className="flex items-center gap-2 rounded-lg border border-white/15 bg-[#141419] px-3">
+                <Search className="h-4 w-4 text-gray-400" />
+                <input type="search" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Search theatres, cities, languages..."
+                  className="w-full bg-transparent py-2.5 text-sm text-white outline-none placeholder:text-gray-500" />
+              </span>
+            </label>
+          </div>
+          <p className="mt-3 text-xs text-gray-400">
+            {filteredShows.length} upcoming show{filteredShows.length === 1 ? '' : 's'} match your filters
           </p>
         </div>
 
@@ -410,6 +570,11 @@ const DateSelect = ({
                       <span className="rounded-md bg-white/10 px-3 py-1.5">
                         {item.format}
                       </span>
+                      {item.specialFormats.map((feature) => (
+                        <span key={feature} className="rounded-md bg-pink-500/10 px-3 py-1.5 text-pink-300">
+                          {feature}
+                        </span>
+                      ))}
                     </div>
 
                     <div className="mt-4 flex items-center justify-between gap-3">

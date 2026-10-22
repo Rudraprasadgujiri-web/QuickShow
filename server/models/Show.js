@@ -1,6 +1,14 @@
 
 import mongoose from "mongoose";
 
+// Available special presentation features
+export const SPECIAL_FORMATS = [
+  "Dolby Atmos",
+  "Laser",
+  "4K",
+  "Dolby",
+];
+
 // Temporary seat lock schema
 const seatLockSchema = new mongoose.Schema(
   {
@@ -57,8 +65,7 @@ const seatCategorySchema = new mongoose.Schema(
   }
 );
 
-// Default category structure
-// Prices are examples and can be changed by admin
+// Default seat categories
 const getDefaultSeatCategories = (basePrice) => [
   {
     name: "Economy",
@@ -99,21 +106,20 @@ const showSchema = new mongoose.Schema(
     },
 
     // Base ticket price in INR
-    // Kept for compatibility with existing code
     showPrice: {
       type: Number,
       required: true,
       min: 0,
     },
 
-    // Currency used for all ticket prices
+    // Currency
     currency: {
       type: String,
       enum: ["INR"],
       default: "INR",
     },
 
-    // Seat categories and their prices
+    // Seat categories and prices
     seatCategories: {
       type: [seatCategorySchema],
       default: function () {
@@ -130,7 +136,7 @@ const showSchema = new mongoose.Schema(
       trim: true,
     },
 
-    // Theatre name
+    // Theatre
     theatre: {
       type: String,
       required: true,
@@ -146,10 +152,32 @@ const showSchema = new mongoose.Schema(
 
     // Screening format
     format: {
-  type: String,
-  enum: ["2D", "3D", "IMAX", "4DX"],
-  default: "2D",
-},
+      type: String,
+      enum: ["2D", "3D", "IMAX", "4DX"],
+      default: "2D",
+    },
+
+    // Special presentation features
+    // Multiple features can be selected per show.
+    specialFormats: {
+      type: [
+        {
+          type: String,
+          enum: SPECIAL_FORMATS,
+          trim: true,
+        },
+      ],
+      default: [],
+      validate: {
+        validator: function (values) {
+          return (
+            Array.isArray(values) &&
+            new Set(values).size === values.length
+          );
+        },
+        message: "Special formats must not contain duplicates.",
+      },
+    },
 
     // Confirmed booked seats
     occupiedSeats: {
