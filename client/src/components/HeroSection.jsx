@@ -32,7 +32,6 @@ const HeroSection = () => {
   const {
     cityShows = [],
     selectedLocation,
-    image_base_url,
     showsLoading,
     showsError,
   } = useAppContext()
@@ -40,9 +39,6 @@ const HeroSection = () => {
   const city = selectedLocation?.city || 'Mumbai'
 
   const [activeIndex, setActiveIndex] = useState(0)
-  const [loadedImages, setLoadedImages] = useState({})
-  const [failedImages, setFailedImages] = useState({})
-  const [visibleBackdrop, setVisibleBackdrop] = useState(null)
 
   // Extract unique movies with valid backdrops.
   const cityMovies = useMemo(() => {
@@ -91,90 +87,22 @@ const HeroSection = () => {
       ? cityMovies[activeIndex % movieCount]
       : null
 
-  const backdrop =
-    movie?.backdrop_path && image_base_url
-      ? `${image_base_url}${movie.backdrop_path}`
-      : null
+  // Use appropriately sized TMDB backdrops instead of the poster-size base URL.
+  // Only use TMDB sizing for TMDB paths; preserve full custom URLs.
+  const backdropPath = movie?.backdrop_path
+  const isRemoteBackdrop = typeof backdropPath === 'string' && /^https?:\/\//i.test(backdropPath)
+  const backdrop = backdropPath
+    ? isRemoteBackdrop
+      ? backdropPath
+      : `https://image.tmdb.org/t/p/w1280/${String(backdropPath).replace(/^\/+/, '')}`
+    : null
 
-  // Preload current and next movie posters.
-  useEffect(() => {
-    if (movieCount === 0 || !image_base_url) {
-      return
-    }
-
-    let cancelled = false
-
-    const currentIndex = activeIndex % movieCount
-
-    const indices = [
-      currentIndex,
-      (currentIndex + 1) % movieCount,
-    ]
-
-    const images = indices.map((index) => {
-      const movieItem = cityMovies[index]
-
-      if (!movieItem?.backdrop_path) {
-        return null
-      }
-
-      const url = `${image_base_url}${movieItem.backdrop_path}`
-
-      const image = new Image()
-
-      image.onload = () => {
-        if (cancelled) return
-
-        setLoadedImages((previous) => ({
-          ...previous,
-          [url]: true,
-        }))
-      }
-
-      image.onerror = () => {
-        if (cancelled) return
-
-        setFailedImages((previous) => ({
-          ...previous,
-          [url]: true,
-        }))
-      }
-
-      image.src = url
-
-      if (image.complete && image.naturalWidth > 0) {
-        setLoadedImages((previous) => ({
-          ...previous,
-          [url]: true,
-        }))
-      }
-
-      return image
-    })
-
-    return () => {
-      cancelled = true
-
-      images.forEach((image) => {
-        if (image) {
-          image.onload = null
-          image.onerror = null
-        }
-      })
-    }
-  }, [
-    activeIndex,
-    movieCount,
-    cityMovies,
-    image_base_url,
-  ])
-
-  // Keep the old backdrop visible until the new one loads.
-  useEffect(() => {
-    if (backdrop && loadedImages[backdrop]) {
-      setVisibleBackdrop(backdrop)
-    }
-  }, [backdrop, loadedImages])
+  const backdropSrcSet = backdropPath && !isRemoteBackdrop
+    ? [
+        `https://image.tmdb.org/t/p/w780/${String(backdropPath).replace(/^\/+/, '')} 780w`,
+        `https://image.tmdb.org/t/p/w1280/${String(backdropPath).replace(/^\/+/, '')} 1280w`,
+      ].join(', ')
+    : undefined
 
   // Automatically rotate every 8 seconds.
   useEffect(() => {
@@ -234,20 +162,21 @@ const HeroSection = () => {
         md:h-screen
       "
     >
-      {/* Background poster */}
-      {visibleBackdrop && (
-        <div
-          className="
-            absolute
-            inset-0
-            bg-cover
-            bg-center
-            transition-opacity
-            duration-700
-          "
-          style={{
-            backgroundImage: `url("${visibleBackdrop}")`,
-          }}
+      {/* A real image makes the main hero discoverable and prioritizable. */}
+      {backdrop && (
+        <img
+          key={backdrop}
+          src={backdrop}
+          srcSet={backdropSrcSet}
+          sizes="100vw"
+          alt=""
+          aria-hidden="true"
+          width={1280}
+          height={720}
+          loading="eager"
+          fetchPriority={activeIndex === 0 ? 'high' : 'auto'}
+          decoding="async"
+          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
         />
       )}
 

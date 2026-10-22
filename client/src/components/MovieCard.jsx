@@ -3,7 +3,7 @@ import { Star, ThumbsUp, Users } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useAppContext } from "../context/AppContext";
 
-const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w500";
+const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p";
 
 const formatCount = (value) => {
   if (value == null || value === "") return null;
@@ -14,38 +14,65 @@ const formatCount = (value) => {
   return String(Math.round(number));
 };
 
+const isAbsoluteUrl = (value) => /^https?:\/\//i.test(value);
+
+const getPosterUrls = (posterPath, imageBaseUrl) => {
+  if (!posterPath) return { src: "/placeholder.png", srcSet: undefined };
+  const path = String(posterPath).trim();
+  if (isAbsoluteUrl(path)) return { src: path, srcSet: undefined };
+
+  // TMDB supports different image widths. Use a responsive srcSet for posters.
+  const cleanPath = path.replace(/^\/+/, "");
+  const configuredBase = String(imageBaseUrl || "");
+  if (!configuredBase || /image\.tmdb\.org\/t\/p\//i.test(configuredBase)) {
+    return {
+      src: `${TMDB_IMAGE_BASE}/w342/${cleanPath}`,
+      srcSet: [185, 342, 500]
+        .map((width) => `${TMDB_IMAGE_BASE}/w${width}/${cleanPath} ${width}w`)
+        .join(", "),
+    };
+  }
+
+  return {
+    src: `${configuredBase.replace(/\/+$/, "")}/${cleanPath}`,
+    srcSet: undefined,
+  };
+};
+
 const MovieCard = ({ movie }) => {
   const navigate = useNavigate();
   const { image_base_url } = useAppContext();
   if (!movie) return null;
 
   const movieData = movie.movie && typeof movie.movie === "object" ? movie.movie : movie;
-  const movieId = movieData._id ?? movieData.id ?? movieData.tmdbId ?? movieData.movieId ??
+  const movieId =
+    movieData._id ?? movieData.id ?? movieData.tmdbId ?? movieData.movieId ??
     (typeof movie.movie === "string" ? movie.movie : null);
   const title = movieData.title || movieData.original_title || movieData.name || "Untitled Movie";
-  const posterPath = movieData.poster_path || movieData.posterPath || movieData.poster ||
+  const posterPath =
+    movieData.poster_path || movieData.posterPath || movieData.poster ||
     movieData.backdrop_path || movieData.backdropPath;
-  const imageBase = (image_base_url || TMDB_IMAGE_BASE).replace(/\/+$/, "");
-  const imageUrl = posterPath
-    ? /^https?:\/\//i.test(posterPath)
-      ? posterPath
-      : `${imageBase}/${String(posterPath).replace(/^\/+/, "")}`
-    : "/placeholder.png";
+  const { src: imageUrl, srcSet: posterSrcSet } = getPosterUrls(posterPath, image_base_url);
 
   const rawRating = movieData.vote_average ?? movieData.voteAverage;
   const ratingNumber = Number(rawRating);
   const rating = rawRating != null && rawRating !== "" && Number.isFinite(ratingNumber)
-    ? ratingNumber.toFixed(1) : "N/A";
+    ? ratingNumber.toFixed(1)
+    : "N/A";
   const votes = formatCount(movieData.vote_count ?? movieData.voteCount);
   const likes = formatCount(movieData.likesCount ?? movieData.likes_count);
   const releaseDate = movieData.release_date || movieData.releaseDate;
   const year = releaseDate ? String(releaseDate).slice(0, 4) : "TBA";
   const genres = Array.isArray(movieData.genres)
-    ? movieData.genres.slice(0, 2).map((genre) => typeof genre === "string" ? genre : genre?.name)
-        .filter(Boolean).join(" / ") : "";
+    ? movieData.genres.slice(0, 2)
+        .map((genre) => (typeof genre === "string" ? genre : genre?.name))
+        .filter(Boolean)
+        .join(" / ")
+    : "";
   const runtime = Number(movieData.runtime);
   const duration = Number.isFinite(runtime) && runtime > 0
-    ? `${Math.floor(runtime / 60)}h ${runtime % 60}m` : "";
+    ? `${Math.floor(runtime / 60)}h ${runtime % 60}m`
+    : "";
   const language = String(movieData.original_language || movieData.originalLanguage || "N/A").toUpperCase();
 
   const openMovie = () => {
@@ -56,41 +83,64 @@ const MovieCard = ({ movie }) => {
 
   return (
     <article className="group flex h-full min-w-0 w-full flex-col transition-transform duration-300 hover:-translate-y-1">
-      {/* Reference-style tall poster, filling the entire image area */}
-      <button type="button" onClick={openMovie} disabled={!movieId}
+      <button
+        type="button"
+        onClick={openMovie}
+        disabled={!movieId}
         aria-label={`View ${title}`}
-        className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-gray-900 text-left shadow-lg shadow-black/25 disabled:cursor-not-allowed">
-        <img src={imageUrl} alt={title} loading="lazy"
+        className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-gray-900 text-left shadow-lg shadow-black/25 disabled:cursor-not-allowed"
+      >
+        <img
+          src={imageUrl}
+          srcSet={posterSrcSet}
+          sizes="(max-width: 480px) 46vw, (max-width: 768px) 30vw, (max-width: 1280px) 22vw, 200px"
+          alt={title}
+          width={342}
+          height={513}
+          loading="lazy"
+          decoding="async"
           onError={(event) => {
             const img = event.currentTarget;
             if (!img.dataset.fallbackApplied) {
               img.dataset.fallbackApplied = "true";
+              img.removeAttribute("srcset");
               img.src = "/placeholder.png";
             }
           }}
-          className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-105" />
-        {/* Overlay uses actual engagement data only; no invented like totals */}
+          className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
+        />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 flex min-h-10 items-end gap-3 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pb-3 pt-10 text-xs text-white">
           {likes !== null ? (
-            <span className="flex items-center gap-1.5"><ThumbsUp size={15} className="fill-emerald-500 text-emerald-500" />{likes} Likes</span>
+            <span className="flex items-center gap-1.5">
+              <ThumbsUp size={15} className="fill-emerald-500 text-emerald-500" />{likes} Likes
+            </span>
           ) : votes !== null ? (
-            <span className="flex items-center gap-1.5"><Users size={15} className="text-emerald-400" />{votes} Votes</span>
+            <span className="flex items-center gap-1.5">
+              <Users size={15} className="text-emerald-400" />{votes} Votes
+            </span>
           ) : (
-            <span className="flex items-center gap-1.5 text-gray-300"><ThumbsUp size={15} />Likes —</span>
+            <span className="flex items-center gap-1.5 text-gray-300">
+              <ThumbsUp size={15} />Likes —
+            </span>
           )}
-          <span className="ml-auto flex items-center gap-1"><Star size={14} className="fill-pink-500 text-pink-500" />{rating}</span>
+          <span className="ml-auto flex items-center gap-1">
+            <Star size={14} className="fill-pink-500 text-pink-500" />{rating}
+          </span>
         </div>
       </button>
 
-      {/* Movie details are beneath the poster, as in the screenshot */}
       <div className="flex flex-1 flex-col px-0.5 pt-3">
         <h3 title={title} className="line-clamp-2 text-sm font-semibold leading-5 text-white">{title}</h3>
         <p className="mt-1 line-clamp-1 text-xs text-slate-400">
           {[year, genres, duration].filter(Boolean).join(" · ")}
         </p>
         <p className="mt-1 text-[11px] text-slate-500">{language}</p>
-        <button type="button" onClick={openMovie} disabled={!movieId}
-          className="mt-auto self-start rounded-full bg-[#f43f68] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#e72f59] disabled:cursor-not-allowed disabled:opacity-50">
+        <button
+          type="button"
+          onClick={openMovie}
+          disabled={!movieId}
+          className="mt-auto self-start rounded-full bg-[#f43f68] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#e72f59] disabled:cursor-not-allowed disabled:opacity-50"
+        >
           Buy Tickets
         </button>
       </div>
