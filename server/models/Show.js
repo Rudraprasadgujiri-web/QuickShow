@@ -146,10 +146,10 @@ const showSchema = new mongoose.Schema(
 
     // Screening format
     format: {
-      type: String,
-      enum: ["2D", "3D", "IMAX", "4DX"],
-      default: "2D",
-    },
+  type: String,
+  enum: ["2D", "3D", "IMAX", "4DX"],
+  default: "2D",
+},
 
     // Confirmed booked seats
     occupiedSeats: {

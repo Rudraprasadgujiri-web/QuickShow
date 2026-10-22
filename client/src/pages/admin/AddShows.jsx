@@ -111,7 +111,15 @@ const AddShows = () => {
 
   const [city, setCity] = useState("");
   const [theatre, setTheatre] = useState("");
-  const [selectedFormat, setSelectedFormat] = useState("2D");
+  const [selectedFormats, setSelectedFormats] = useState(["2D"]);
+
+  const toggleFormat = (format) => {
+    setSelectedFormats((previous) =>
+      previous.includes(format)
+        ? previous.filter((item) => item !== format)
+        : [...previous, format]
+    );
+  };
 
   const [selectedLanguages, setSelectedLanguages] =
     useState(["Hindi"]);
@@ -537,9 +545,14 @@ const AddShows = () => {
       return;
     }
 
+    if (selectedFormats.length === 0) {
+      toast.error("Please select at least one screening format.");
+      return;
+    }
+
     setAddingShow(true);
 
-    let completedLanguages = 0;
+    let completedCombinations = 0;
 
     try {
       const token = await getToken();
@@ -551,41 +564,43 @@ const AddShows = () => {
       }
 
       for (const selectedLanguage of finalLanguages) {
-        const payload = {
-          movieId: Number(selectedMovie),
-          showsInput,
-          showPrice: Number(showPrice),
-          currency: "INR",
-          seatCategories,
-          city: city.trim(),
-          theatre: theatre.trim(),
-          language: selectedLanguage,
-          format: selectedFormat,
-        };
+        for (const selectedFormat of selectedFormats) {
+          const payload = {
+            movieId: Number(selectedMovie),
+            showsInput,
+            showPrice: Number(showPrice),
+            currency: "INR",
+            seatCategories,
+            city: city.trim(),
+            theatre: theatre.trim(),
+            language: selectedLanguage,
+            format: selectedFormat,
+          };
 
-        const { data } = await axios.post(
-          "/api/show/add",
-          payload,
-          {
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json",
-            },
-          }
-        );
-
-        if (!data?.success) {
-          throw new Error(
-            data?.message ||
-              `Failed to add shows for ${selectedLanguage}.`
+          const { data } = await axios.post(
+            "/api/show/add",
+            payload,
+            {
+              headers: {
+                Authorization: `Bearer ${token}`,
+                "Content-Type": "application/json",
+              },
+            }
           );
-        }
 
-        completedLanguages++;
+          if (!data?.success) {
+            throw new Error(
+              data?.message ||
+                `Failed to add ${selectedLanguage} ${selectedFormat} shows.`
+            );
+          }
+
+          completedCombinations++;
+        }
       }
 
       toast.success(
-        `Shows added successfully for ${completedLanguages} language(s).`
+        `Shows added for ${completedCombinations} language-format combination(s).`
       );
 
       setDateTimeSelection({});
@@ -593,6 +608,7 @@ const AddShows = () => {
       setShowPrice("");
       setSeatPrices({ ...initialPrices });
       setSelectedLanguages(["Hindi"]);
+      setSelectedFormats(["2D"]);
       setCustomLanguage("");
     } catch (error) {
       console.error(
@@ -606,8 +622,8 @@ const AddShows = () => {
         "Unable to add shows. Check the backend logs.";
 
       toast.error(
-        completedLanguages > 0
-          ? `${completedLanguages} language(s) were added before an error. ${message}`
+        completedCombinations > 0
+          ? `${completedCombinations} combination(s) were added before an error. ${message}`
           : message
       );
     } finally {
@@ -949,23 +965,29 @@ const AddShows = () => {
         <div className="mb-3 flex items-center gap-2">
           <MonitorPlay className="h-5 w-5 text-primary" />
           <h2 className="font-semibold">
-            Movie Screening Format
+            Movie Screening Formats
           </h2>
         </div>
 
+        <p className="mb-3 text-sm text-gray-400">
+          Select one or more formats. Each selected format creates separate shows.
+        </p>
         <div className="flex flex-wrap gap-3">
           {FORMATS.map((format) => (
             <button
               key={format}
               type="button"
-              aria-pressed={selectedFormat === format}
-              onClick={() => setSelectedFormat(format)}
+              aria-pressed={selectedFormats.includes(format)}
+              onClick={() => toggleFormat(format)}
               className={`rounded-xl border px-5 py-3 text-sm font-medium transition ${
-                selectedFormat === format
+                selectedFormats.includes(format)
                   ? "border-primary bg-primary text-white"
                   : "border-gray-700 bg-white/5 text-gray-300 hover:border-primary"
               }`}
             >
+              {selectedFormats.includes(format) && (
+                <CheckIcon className="mr-2 inline h-4 w-4" />
+              )}
               {format}
             </button>
           ))}
@@ -1203,7 +1225,7 @@ const AddShows = () => {
 
         <div className="mt-3 grid gap-3 text-sm text-gray-300 sm:grid-cols-2">
           <p>
-            Format: <strong>{selectedFormat}</strong>
+            Formats: <strong>{selectedFormats.join(", ") || "None"}</strong>
           </p>
 
           <p>

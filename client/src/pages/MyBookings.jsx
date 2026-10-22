@@ -7,6 +7,7 @@ import React, {
 } from "react";
 
 import toast from "react-hot-toast";
+import { QRCodeSVG } from "qrcode.react";
 import Loading from "../components/Loading";
 import BlurCircle from "../components/BlurCircle";
 import timeFormat from "../lib/timeFormat";
@@ -37,6 +38,7 @@ const MyBookings = () => {
   } = useAppContext();
 
   const [bookings, setBookings] = useState([]);
+  const [selectedTicketId, setSelectedTicketId] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [payingBookingId, setPayingBookingId] =
@@ -83,9 +85,6 @@ const MyBookings = () => {
         const { data } = await axios.get(
           "/api/user/bookings",
           {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
             params: {
               _refresh: Date.now(),
             },
@@ -296,6 +295,22 @@ const MyBookings = () => {
     }
   };
 
+  const selectedTicket = bookings.find(
+    (booking) => String(booking._id) === selectedTicketId
+  );
+  const ticketAvailable = selectedTicket?.isPaid === true &&
+    typeof selectedTicket?.ticketToken === "string" &&
+    selectedTicket.ticketToken.length > 0;
+
+  useEffect(() => {
+    if (!selectedTicketId) return;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setSelectedTicketId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedTicketId]);
+
   if (isLoading) {
     return <Loading />;
   }
@@ -490,6 +505,20 @@ const MyBookings = () => {
                           : "Awaiting confirmation"}
                       </span>
                     </p>
+                    {isPaid && item.ticketToken && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTicketId(bookingId)}
+                        className="mt-3 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:opacity-90"
+                      >
+                        View QR Ticket
+                      </button>
+                    )}
+                    {isPaid && !item.ticketToken && (
+                      <p className="mt-2 text-xs text-amber-300">
+                        Ticket is being prepared. Try Refresh Status.
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -497,6 +526,71 @@ const MyBookings = () => {
           })
         )}
       </div>
+
+      {ticketAvailable && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSelectedTicketId(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick Show QR ticket"
+            className="w-full max-w-md rounded-2xl bg-slate-900 p-6 text-white shadow-2xl"
+          >
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-widest text-pink-400">Quick Show</p>
+                <h2 className="text-xl font-bold">Your E-Ticket</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedTicketId(null)}
+                aria-label="Close ticket"
+                className="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10"
+              >
+                ✕
+              </button>
+            </div>
+            <p className="text-lg font-semibold">{selectedTicket.show?.movie?.title || "Movie"}</p>
+            <p className="mt-1 text-sm text-gray-300">
+              {[selectedTicket.show?.theatre, selectedTicket.show?.city].filter(Boolean).join(", ")}
+            </p>
+            <p className="mt-1 text-sm text-gray-300">
+              {selectedTicket.show?.showDateTime
+                ? dateFormat(selectedTicket.show.showDateTime)
+                : "Show date unavailable"}
+            </p>
+            <p className="mt-1 text-sm text-gray-300">
+              {[selectedTicket.show?.language, selectedTicket.show?.format].filter(Boolean).join(" • ")}
+            </p>
+            <div className="my-5 flex justify-center">
+              <div className="rounded-xl bg-white p-4">
+                <QRCodeSVG
+                  value={selectedTicket.ticketToken}
+                  size={210}
+                  level="H"
+                  marginSize={2}
+                  title="Quick Show ticket QR code"
+                />
+              </div>
+            </div>
+            <div className="flex justify-between gap-4 text-sm">
+              <span>Seats: <strong>{selectedTicket.bookedSeats?.join(", ") || "N/A"}</strong></span>
+              <span>{formatINR(selectedTicket.amount)}</span>
+            </div>
+            <p className="mt-3 text-center text-sm font-medium text-green-400">
+              {selectedTicket.isCheckedIn ? "Already checked in" : "Paid • Confirmed"}
+            </p>
+            <p className="mt-2 text-center text-xs text-gray-400">
+              Show this QR code to authorized theatre staff. Keep your ticket private.
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

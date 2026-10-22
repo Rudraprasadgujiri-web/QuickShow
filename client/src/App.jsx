@@ -1,112 +1,150 @@
 
-import React from 'react';
-import Navbar from './components/Navbar';
-import { Route, Routes, useLocation } from 'react-router-dom';
+import React from "react";
+import { Route, Routes, useLocation } from "react-router-dom";
 
-import Home from './pages/Home';
-import Movies from './pages/Movies';
-import MovieDetails from './pages/MovieDetails';
-import SeatLayout from './pages/SeatLayout';
-import MyBookings from './pages/MyBookings';
-import Favorite from './pages/Favorite';
+// Customer components
+import Navbar from "./components/Navbar";
+import Footer from "./components/Footer";
+import Loading from "./components/Loading";
 
-import { Toaster } from 'react-hot-toast';
-import Footer from './components/Footer';
+// Customer pages
+import Home from "./pages/Home";
+import Movies from "./pages/Movies";
+import MovieDetails from "./pages/MovieDetails";
+import SeatLayout from "./pages/SeatLayout";
+import MyBookings from "./pages/MyBookings";
+import Favorite from "./pages/Favorite";
 
-import Layout from './pages/admin/Layout';
-import Dashboard from './pages/admin/Dashboard';
-import AddShows from './pages/admin/AddShows.jsx';
-import ListShows from './pages/admin/ListShows';
-import ListBookings from './pages/admin/ListBookings';
-import ManageMovies from './pages/admin/ManageMovies.jsx';
+// Admin pages
+import Layout from "./pages/admin/Layout";
+import Dashboard from "./pages/admin/Dashboard";
+import AddShows from "./pages/admin/AddShows.jsx";
+import ListShows from "./pages/admin/ListShows";
+import ListBookings from "./pages/admin/ListBookings";
+import ManageMovies from "./pages/admin/ManageMovies.jsx";
 
-import { useAppContext } from './context/AppContext';
-import { SignIn } from '@clerk/clerk-react';
-import Loading from './components/Loading';
+// New QR ticket scanner page
+import ScanTickets from "./pages/admin/ScanTickets.jsx";
+
+// Authentication and utilities
+import { useAppContext } from "./context/AppContext";
+import { SignIn } from "@clerk/clerk-react";
+import { Toaster } from "react-hot-toast";
 
 const App = () => {
-    const location = useLocation();
-    const isAdminRoute = location.pathname.startsWith('/admin');
+  const location = useLocation();
 
-    const { user } = useAppContext();
+  const isAdminRoute =
+    location.pathname.startsWith("/admin");
 
-    return (
-        <>
-            <Toaster position="top-right" />
+  const { user } = useAppContext();
 
-            {!isAdminRoute && <Navbar />}
+  return (
+    <>
+      {/* Toast notifications */}
+      <Toaster position="top-right" />
 
-            <Routes>
-                {/* Customer pages */}
-                <Route path="/" element={<Home />} />
+      {/* Customer navigation */}
+      {!isAdminRoute && <Navbar />}
 
-                <Route path="/movies" element={<Movies />} />
+      <Routes>
+        {/* ========================= */}
+        {/* CUSTOMER ROUTES */}
+        {/* ========================= */}
 
-                <Route
-                    path="/movies/:id"
-                    element={<MovieDetails />}
-                />
+        <Route
+          path="/"
+          element={<Home />}
+        />
 
-                <Route
-                    path="/movies/:id/:date"
-                    element={<SeatLayout />}
-                />
+        <Route
+          path="/movies"
+          element={<Movies />}
+        />
 
-                <Route
-                    path="/my-bookings"
-                    element={<MyBookings />}
-                />
+        <Route
+          path="/movies/:id"
+          element={<MovieDetails />}
+        />
 
-                <Route
-                    path="/loading/:nextUrl"
-                    element={<Loading />}
-                />
+        <Route
+          path="/movies/:id/:date"
+          element={<SeatLayout />}
+        />
 
-                <Route
-                    path="/favorite"
-                    element={<Favorite />}
-                />
+        <Route
+          path="/my-bookings"
+          element={<MyBookings />}
+        />
 
-                {/* Admin pages */}
-                <Route
-                    path="/admin/*"
-                    element={
-                        user ? (
-                            <Layout />
-                        ) : (
-                            <div className="flex min-h-screen items-center justify-center bg-black">
-                                <SignIn fallbackRedirectUrl="/admin" />
-                            </div>
-                        )
-                    }
-                >
-                    <Route index element={<Dashboard />} />
+        <Route
+          path="/favorite"
+          element={<Favorite />}
+        />
 
-                    <Route
-    path="add-shows"
-    element={<AddShows />}
-/>
+        <Route
+          path="/loading/:nextUrl"
+          element={<Loading />}
+        />
 
-                    <Route
-                        path="list-shows"
-                        element={<ListShows />}
-                    />
+        {/* ========================= */}
+        {/* ADMIN ROUTES */}
+        {/* ========================= */}
 
-                    <Route
-                        path="list-bookings"
-                        element={<ListBookings />}
-                    />
+        <Route
+          path="/admin/*"
+          element={
+            user ? (
+              <Layout />
+            ) : (
+              <div className="flex min-h-screen items-center justify-center bg-black">
+                <SignIn fallbackRedirectUrl="/admin" />
+              </div>
+            )
+          }
+        >
+          {/* Admin dashboard */}
+          <Route
+            index
+            element={<Dashboard />}
+          />
 
-                    <Route
-                        path="manage-movies"
-                        element={<ManageMovies />}
-                    />
-                </Route>
-            </Routes>
+          {/* Add movie shows */}
+          <Route
+            path="add-shows"
+            element={<AddShows />}
+          />
 
-            {!isAdminRoute && <Footer />}
-        </>
-    );
+          {/* List all shows */}
+          <Route
+            path="list-shows"
+            element={<ListShows />}
+          />
+
+          {/* List customer bookings */}
+          <Route
+            path="list-bookings"
+            element={<ListBookings />}
+          />
+
+          {/* Manage movies */}
+          <Route
+            path="manage-movies"
+            element={<ManageMovies />}
+          />
+
+          {/* QR ticket verification and check-in */}
+          <Route
+            path="scan-tickets"
+            element={<ScanTickets />}
+          />
+        </Route>
+      </Routes>
+
+      {/* Customer footer */}
+      {!isAdminRoute && <Footer />}
+    </>
+  );
 };
 
 export default App;

@@ -1,48 +1,55 @@
 
+import React from "react";
+import { NavLink } from "react-router-dom";
+
 import {
   LayoutDashboardIcon,
   ListCollapseIcon,
   ListIcon,
   PlusSquareIcon,
   FilmIcon,
-} from 'lucide-react';
+  ScanLineIcon,
+} from "lucide-react";
 
-import React from 'react';
-import { NavLink } from 'react-router-dom';
-import { assets } from '../../assets/assets';
+import { assets } from "../../assets/assets";
 
 const AdminSidebar = () => {
   const user = {
-    firstName: 'Admin',
-    lastName: 'User',
+    firstName: "Admin",
+    lastName: "User",
     imageUrl: assets.profile,
   };
 
   const adminNavlinks = [
     {
-      name: 'Dashboard',
-      path: '/admin',
+      name: "Dashboard",
+      path: "/admin",
       icon: LayoutDashboardIcon,
     },
     {
-      name: 'Add Shows',
-      path: '/admin/add-shows',
+      name: "Add Shows",
+      path: "/admin/add-shows",
       icon: PlusSquareIcon,
     },
     {
-      name: 'List Shows',
-      path: '/admin/list-shows',
+      name: "List Shows",
+      path: "/admin/list-shows",
       icon: ListIcon,
     },
     {
-      name: 'List Bookings',
-      path: '/admin/list-bookings',
+      name: "List Bookings",
+      path: "/admin/list-bookings",
       icon: ListCollapseIcon,
     },
     {
-      name: 'Manage Movies',
-      path: '/admin/manage-movies',
+      name: "Manage Movies",
+      path: "/admin/manage-movies",
       icon: FilmIcon,
+    },
+    {
+      name: "Scan Tickets",
+      path: "/admin/scan-tickets",
+      icon: ScanLineIcon,
     },
   ];
 
@@ -59,14 +66,16 @@ const AdminSidebar = () => {
       </p>
 
       <div className="w-full">
-        {adminNavlinks.map((link, index) => (
+        {adminNavlinks.map((link) => (
           <NavLink
-            key={index}
+            key={link.path}
             to={link.path}
-            end={link.path === '/admin'}
+            end={link.path === "/admin"}
             className={({ isActive }) =>
               `relative flex items-center max-md:justify-center gap-2 w-full py-2.5 min-md:pl-10 first:mt-6 text-gray-400 ${
-                isActive ? 'bg-primary/15 text-primary group' : ''
+                isActive
+                  ? "bg-primary/15 text-primary group"
+                  : ""
               }`
             }
           >
@@ -74,11 +83,13 @@ const AdminSidebar = () => {
               <>
                 <link.icon className="w-5 h-5" />
 
-                <p className="max-md:hidden">{link.name}</p>
+                <p className="max-md:hidden">
+                  {link.name}
+                </p>
 
                 <span
                   className={`w-1.5 h-10 rounded-l right-0 absolute ${
-                    isActive ? 'bg-primary' : ''
+                    isActive ? "bg-primary" : ""
                   }`}
                 />
               </>
