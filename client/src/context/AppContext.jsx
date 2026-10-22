@@ -10,7 +10,7 @@ import {
 
 import axios from "axios";
 import { useAuth, useUser } from "@clerk/clerk-react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 
 axios.defaults.baseURL = import.meta.env.VITE_BASE_URL;
 
@@ -65,6 +65,8 @@ export const AppProvider = ({ children }) => {
     const [isAdminLoading, setIsAdminLoading] = useState(true);
 
     const [shows, setShows] = useState([]);
+    const [showsLoading, setShowsLoading] = useState(true);
+    const [showsError, setShowsError] = useState("");
     const [favoriteMovies, setFavoriteMovies] = useState([]);
 
     const [countries, setCountries] = useState([]);
@@ -102,7 +104,6 @@ export const AppProvider = ({ children }) => {
         isSignedIn,
     } = useAuth();
 
-    const location = useLocation();
     const navigate = useNavigate();
 
     const image_base_url =
@@ -264,27 +265,31 @@ export const AppProvider = ({ children }) => {
     }, []);
 
     const fetchShows = useCallback(async () => {
+        setShowsLoading(true);
+        setShowsError("");
+
         try {
             const { data } = await axios.get("/api/show/all");
 
-            if (data.success) {
-                const normalizedShows = (data.shows || [])
-                    .map(normalizeShow)
-                    .filter(Boolean);
-
-                setShows(normalizedShows);
-            } else {
-                console.error(
-                    "Fetch shows failed:",
-                    data.message || "Unknown error"
-                );
+            if (!data?.success) {
+                throw new Error(data?.message || "Could not load shows.");
             }
+
+            const normalizedShows = (data.shows || [])
+                .map(normalizeShow)
+                .filter(Boolean);
+
+            setShows(normalizedShows);
         } catch (error) {
-            console.error("Fetch shows error:", {
-                status: error.response?.status,
-                message:
-                    error.response?.data?.message || error.message,
-            });
+            const message =
+                error.response?.data?.message ||
+                error.message ||
+                "Could not load shows.";
+            console.error("Fetch shows error:", message);
+            setShowsError(message);
+            // Keep the last successfully loaded shows on a refresh failure.
+        } finally {
+            setShowsLoading(false);
         }
     }, []);
 
@@ -372,7 +377,7 @@ export const AppProvider = ({ children }) => {
 
     useEffect(() => {
         fetchShows();
-    }, [fetchShows, location.pathname]);
+    }, [fetchShows]);
 
     useEffect(() => {
         if (!isAuthLoaded || !isUserLoaded) return;
@@ -401,6 +406,8 @@ export const AppProvider = ({ children }) => {
         fetchIsAdmin,
         shows,
         cityShows,
+        showsLoading,
+        showsError,
         favoriteMovies,
         fetchFavoriteMovies,
         fetchShows,

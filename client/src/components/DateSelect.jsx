@@ -1,301 +1,477 @@
 
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react'
 import {
-    ChevronLeftIcon,
-    ChevronRightIcon,
-    MapPin,
-    Languages,
-    Clock,
-} from 'lucide-react';
-import { useNavigate, useLocation } from 'react-router-dom';
-import toast from 'react-hot-toast';
-import BlurCircle from './BlurCircle';
+  CalendarDays,
+  Clock,
+  Languages,
+  MapPin,
+  MonitorPlay,
+  Ticket,
+} from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import toast from 'react-hot-toast'
 
-const DateSelect = ({ dateTime = [], id }) => {
-    const navigate = useNavigate();
-    const location = useLocation();
+const LANGUAGE_NAMES = {
+  hi: 'Hindi',
+  en: 'English',
+  mr: 'Marathi',
+  ta: 'Tamil',
+  te: 'Telugu',
+  ml: 'Malayalam',
+  kn: 'Kannada',
+  bn: 'Bengali',
+  pa: 'Punjabi',
+  gu: 'Gujarati',
+}
 
-    const [selected, setSelected] = useState('');
-    const [selectedLanguage, setSelectedLanguage] = useState('All languages');
+const normalizeLanguage = (value) => {
+  const text = String(value || '').trim()
+  return LANGUAGE_NAMES[text.toLowerCase()] || text
+}
 
-    // Convert backend show records into a consistent format.
-    const allShows = useMemo(() => {
-        if (Array.isArray(dateTime)) {
-            return dateTime
-                .map((item) => {
-                    const rawDate = item.showDateTime || item.dateTime || item.date;
-                    const parsedDate = rawDate ? new Date(rawDate) : null;
+const normalizeFormat = (value) =>
+  String(value || '2D').trim().toUpperCase()
 
-                    if (!parsedDate || Number.isNaN(parsedDate.getTime())) {
-                        return null;
-                    }
+const getDateKey = (date) =>
+  [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0'),
+  ].join('-')
 
-                    return {
-                        ...item,
-                        dateKey: [
-                            parsedDate.getFullYear(),
-                            String(parsedDate.getMonth() + 1).padStart(2, '0'),
-                            String(parsedDate.getDate()).padStart(2, '0'),
-                        ].join('-'),
-                        time:
-                            item.time ||
-                            parsedDate.toLocaleTimeString('en-IN', {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                hour12: true,
-                            }),
-                        showId: item.showId || item._id,
-                    };
-                })
-                .filter(Boolean);
-        }
+const DateSelect = ({
+  dateTime = [],
+  id,
+  bookingLanguage = '',
+  bookingFormat = '',
+  selectedCity = '',
+}) => {
+  const navigate = useNavigate()
 
-        if (dateTime && typeof dateTime === 'object') {
-            return Object.entries(dateTime).flatMap(([date, items]) => {
-                const list = Array.isArray(items) ? items : [items];
+  const [selectedDate, setSelectedDate] = useState('')
+  const [selectedLanguage, setSelectedLanguage] = useState('')
+  const [selectedFormat, setSelectedFormat] = useState('')
+  const [selectedShowId, setSelectedShowId] = useState('')
 
-                return list.map((item) => ({
-                    ...item,
-                    dateKey: date,
-                    showId: item.showId || item._id,
-                }));
-            });
-        }
+  const allShows = useMemo(() => {
+    const normalizeShow = (item, fallbackDate = '') => {
+      if (!item || typeof item !== 'object') return null
 
-        return [];
-    }, [dateTime]);
+      const rawDate =
+        item.showDateTime ||
+        item.dateTime ||
+        item.date ||
+        fallbackDate
 
-    // Show only upcoming dates with available shows.
-    const dates = useMemo(() => {
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
+      const date = new Date(rawDate)
 
-        return [...new Set(allShows.map((item) => item.dateKey))]
-            .filter((date) => {
-                const parsed = new Date(`${date}T00:00:00`);
-                return !Number.isNaN(parsed.getTime()) && parsed >= today;
-            })
-            .sort((a, b) => a.localeCompare(b));
-    }, [allShows]);
+      if (Number.isNaN(date.getTime())) return null
 
-    // Display languages that are actually scheduled.
-    const languages = useMemo(() => {
-        const available = [
-            ...new Set(
-                allShows
-                    .map((item) => item.language?.trim())
-                    .filter(Boolean)
-            ),
-        ].sort((a, b) => a.localeCompare(b));
+      return {
+        ...item,
+        showId: String(item.showId || item._id || item.id || ''),
+        dateKey: getDateKey(date),
+        timestamp: date.getTime(),
+        time:
+          item.time ||
+          date.toLocaleTimeString('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          }),
+        language: normalizeLanguage(item.language),
+        format: normalizeFormat(
+          item.format || item.screenFormat
+        ),
+        city: String(item.city || '').trim(),
+        theatre: String(item.theatre || '').trim(),
+      }
+    }
 
-        return ['All languages', ...available];
-    }, [allShows]);
+    if (Array.isArray(dateTime)) {
+      return dateTime.map((item) => normalizeShow(item)).filter(Boolean)
+    }
 
-    // Keep selections valid when the movie data changes.
-    useEffect(() => {
-        setSelected((current) =>
-            current && dates.includes(current) ? current : (dates[0] || '')
-        );
-    }, [dates]);
+    if (dateTime && typeof dateTime === 'object') {
+      return Object.entries(dateTime).flatMap(([date, items]) =>
+        (Array.isArray(items) ? items : [items])
+          .map((item) => normalizeShow(item, date))
+          .filter(Boolean)
+      )
+    }
 
-    useEffect(() => {
-        if (!languages.includes(selectedLanguage)) {
-            setSelectedLanguage('All languages');
-        }
-    }, [languages, selectedLanguage]);
+    return []
+  }, [dateTime])
 
-    const selectedShows = useMemo(() => {
-        return allShows
-            .filter((item) => item.dateKey === selected)
-            .filter(
-                (item) =>
-                    selectedLanguage === 'All languages' ||
-                    item.language?.toLowerCase() === selectedLanguage.toLowerCase()
-            )
-            .sort((a, b) => String(a.time).localeCompare(String(b.time)));
-    }, [allShows, selected, selectedLanguage]);
+  const upcomingShows = useMemo(() => {
+    const city = selectedCity.trim().toLowerCase()
 
-    const onBookHandler = () => {
-        if (!id) {
-            toast.error('Movie ID is missing. Please reload the movie page.');
-            return;
-        }
+    return allShows.filter((item) => {
+      if (item.timestamp <= Date.now()) return false
 
-        if (!selected) {
-            toast.error('No upcoming show dates are available.');
-            return;
-        }
+      if (city && item.city.toLowerCase() !== city) {
+        return false
+      }
 
-        if (selectedShows.length === 0) {
-            toast.error('No shows available for this language and date.');
-            return;
-        }
+      return true
+    })
+  }, [allShows, selectedCity])
 
-        // SeatLayout route expects /movies/:id/:date.
-        // Pass the selected show ID and language in the query string.
-        const chosenShow = selectedShows[0];
-        const query = new URLSearchParams();
+  const languages = useMemo(
+    () =>
+      [...new Set(upcomingShows.map((item) => item.language))]
+        .filter(Boolean)
+        .sort(),
+    [upcomingShows]
+  )
 
-        if (selectedLanguage !== 'All languages') {
-            query.set('language', selectedLanguage);
-        }
+  useEffect(() => {
+    setSelectedLanguage(normalizeLanguage(bookingLanguage))
+  }, [bookingLanguage])
 
-        if (chosenShow.showId) {
-            query.set('showId', chosenShow.showId);
-        }
+  useEffect(() => {
+    setSelectedFormat(
+      bookingFormat ? normalizeFormat(bookingFormat) : ''
+    )
+  }, [bookingFormat])
 
-        const queryString = query.toString();
+  useEffect(() => {
+    if (
+      selectedLanguage &&
+      !languages.includes(selectedLanguage)
+    ) {
+      setSelectedLanguage('')
+    }
+  }, [languages, selectedLanguage])
 
-        navigate(
-            `/movies/${encodeURIComponent(String(id))}/${encodeURIComponent(selected)}${
-                queryString ? `?${queryString}` : ''
-            }`
-        );
+  const formats = useMemo(() => {
+    const matchingShows = upcomingShows.filter(
+      (item) =>
+        !selectedLanguage ||
+        item.language.toLowerCase() ===
+          selectedLanguage.toLowerCase()
+    )
 
-        window.scrollTo(0, 0);
-    };
+    return [
+      ...new Set(matchingShows.map((item) => item.format)),
+    ].sort()
+  }, [upcomingShows, selectedLanguage])
 
-    const formatDate = (date) => {
-        const parsed = new Date(`${date}T00:00:00`);
+  useEffect(() => {
+    if (selectedFormat && !formats.includes(selectedFormat)) {
+      setSelectedFormat('')
+    }
+  }, [formats, selectedFormat])
 
-        return {
-            day: parsed.getDate(),
-            month: parsed.toLocaleDateString('en-US', { month: 'short' }),
-            weekday: parsed.toLocaleDateString('en-US', { weekday: 'short' }),
-        };
-    };
+  const filteredShows = useMemo(
+    () =>
+      upcomingShows.filter((item) => {
+        const languageMatches =
+          !selectedLanguage ||
+          item.language.toLowerCase() ===
+            selectedLanguage.toLowerCase()
 
-    return (
-        <div id="dateSelect" className="pt-20">
-            <div className="relative rounded-lg border border-primary/20 bg-primary/10 p-8">
-                <BlurCircle top="-100px" left="-100px" />
-                <BlurCircle top="100px" right="0px" />
+        const formatMatches =
+          !selectedFormat || item.format === selectedFormat
 
-                <div className="relative">
-                    <p className="text-lg font-semibold">Choose Your Language</p>
+        return languageMatches && formatMatches
+      }),
+    [upcomingShows, selectedLanguage, selectedFormat]
+  )
 
-                    <div className="mt-4 flex flex-wrap gap-3">
-                        {languages.map((language) => (
-                            <button
-                                type="button"
-                                key={language}
-                                onClick={() => setSelectedLanguage(language)}
-                                className={`rounded-full border px-4 py-2 text-sm transition ${
-                                    selectedLanguage === language
-                                        ? 'border-primary bg-primary text-white'
-                                        : 'border-white/20 hover:border-primary'
-                                }`}
-                            >
-                                {language}
-                            </button>
-                        ))}
-                    </div>
+  const dates = useMemo(
+    () =>
+      [...new Set(filteredShows.map((item) => item.dateKey))]
+        .sort(),
+    [filteredShows]
+  )
 
-                    <p className="mt-8 text-lg font-semibold">Choose Date</p>
+  useEffect(() => {
+    setSelectedDate((current) =>
+      dates.includes(current) ? current : dates[0] || ''
+    )
+  }, [dates])
 
-                    {dates.length === 0 ? (
-                        <p className="mt-4 text-sm text-gray-400">
-                            No upcoming shows are available for this movie.
-                        </p>
-                    ) : (
-                        <div className="mt-5 flex flex-wrap items-center gap-3">
-                            <ChevronLeftIcon className="hidden md:block" size={20} />
+  const selectedShows = useMemo(
+    () =>
+      filteredShows
+        .filter((item) => item.dateKey === selectedDate)
+        .sort((a, b) => a.timestamp - b.timestamp),
+    [filteredShows, selectedDate]
+  )
 
-                            {dates.map((date) => {
-                                const formatted = formatDate(date);
+  useEffect(() => {
+    setSelectedShowId((current) =>
+      selectedShows.some((item) => item.showId === current)
+        ? current
+        : ''
+    )
+  }, [selectedShows])
 
-                                return (
-                                    <button
-                                        type="button"
-                                        key={date}
-                                        onClick={() => setSelected(date)}
-                                        className={`flex h-14 min-w-14 flex-col items-center justify-center rounded px-2 ${
-                                            selected === date
-                                                ? 'bg-primary text-white'
-                                                : 'border border-primary/70'
-                                        }`}
-                                    >
-                                        <span>{formatted.day}</span>
-                                        <span>{formatted.month}</span>
-                                    </button>
-                                );
-                            })}
+  const selectedShow = selectedShows.find(
+    (item) => item.showId && item.showId === selectedShowId
+  )
 
-                            <ChevronRightIcon className="hidden md:block" size={20} />
-                        </div>
-                    )}
-                </div>
+  const handleBooking = () => {
+    if (!id) {
+      toast.error('Movie ID is missing')
+      return
+    }
 
-                {selected && (
-                    <div className="relative mt-8">
-                        <h3 className="text-lg font-semibold">
-                            Available Theatres and Showtimes
-                        </h3>
+    if (!selectedShow) {
+      toast.error('Please select a theatre and showtime')
+      return
+    }
 
-                        {selectedShows.length === 0 ? (
-                            <p className="mt-3 text-sm text-gray-400">
-                                No shows are available for {selectedLanguage} on this date.
-                                Try another language or date.
-                            </p>
-                        ) : (
-                            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-                                {selectedShows.map((item, index) => (
-                                    <div
-                                        key={item.showId || `${item.theatre}-${item.time}-${index}`}
-                                        className="rounded-lg border border-white/10 bg-black/30 p-4"
-                                    >
-                                        <div className="flex items-start gap-3">
-                                            <MapPin className="mt-1 h-5 w-5 shrink-0 text-primary" />
+    const query = new URLSearchParams({
+      showId: selectedShow.showId,
+      language: selectedShow.language,
+      format: selectedShow.format,
+    })
 
-                                            <div>
-                                                <p className="font-semibold">
-                                                    {item.theatre || 'Theatre not specified'}
-                                                </p>
-                                                <p className="mt-1 text-sm text-gray-400">
-                                                    {item.city || 'City not specified'}
-                                                </p>
-                                            </div>
-                                        </div>
+    navigate(
+      `/movies/${encodeURIComponent(String(id))}/${encodeURIComponent(selectedShow.dateKey)}?${query.toString()}`
+    )
 
-                                        <div className="mt-3 flex flex-wrap gap-3 text-sm text-gray-300">
-                                            <span className="flex items-center gap-2">
-                                                <Languages size={16} className="text-primary" />
-                                                {item.language || 'Language not specified'}
-                                            </span>
+    window.scrollTo(0, 0)
+  }
 
-                                            {item.time && (
-                                                <span className="flex items-center gap-2">
-                                                    <Clock size={16} className="text-primary" />
-                                                    {item.time}
-                                                </span>
-                                            )}
-                                        </div>
-
-                                        {item.showPrice != null && (
-                                            <p className="mt-3 text-sm">
-                                                Ticket price: ₹{item.showPrice}
-                                            </p>
-                                        )}
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                <div className="relative mt-8 flex justify-end">
-                    <button
-                        type="button"
-                        onClick={onBookHandler}
-                        disabled={!selected || selectedShows.length === 0}
-                        className="rounded bg-primary px-8 py-2 text-white transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                        Book Now
-                    </button>
-                </div>
-            </div>
+  return (
+    <div className="py-8 text-white">
+      <div className="rounded-2xl border border-white/10 bg-[#141419] p-5 shadow-xl sm:p-8">
+        <div className="mb-8">
+          <div className="flex items-center gap-3">
+            <Ticket className="h-6 w-6 text-primary" />
+            <h2 className="text-xl font-bold sm:text-2xl">
+              Book Your Tickets
+            </h2>
+          </div>
+          <p className="mt-2 text-sm text-gray-400">
+            Choose your language, format, date and showtime.
+          </p>
         </div>
-    );
-};
 
-export default DateSelect;
+        {/* LANGUAGE */}
+        <div className="mb-7">
+          <div className="mb-3 flex items-center gap-2">
+            <Languages className="h-5 w-5 text-primary" />
+            <h3 className="font-semibold">Language</h3>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            {languages.map((language) => (
+              <button
+                key={language}
+                type="button"
+                onClick={() => {
+                  setSelectedLanguage(language)
+                  setSelectedFormat('')
+                  setSelectedShowId('')
+                }}
+                className={`rounded-full border px-5 py-2 text-sm transition ${
+                  selectedLanguage === language
+                    ? 'border-primary bg-primary text-white'
+                    : 'border-white/20 bg-white/5 hover:border-primary'
+                }`}
+              >
+                {language}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* FORMAT */}
+        <div className="mb-7">
+          <div className="mb-3 flex items-center gap-2">
+            <MonitorPlay className="h-5 w-5 text-primary" />
+            <h3 className="font-semibold">Screening Format</h3>
+          </div>
+
+          <div className="flex flex-wrap gap-3">
+            {formats.map((format) => (
+              <button
+                key={format}
+                type="button"
+                onClick={() => {
+                  setSelectedFormat(format)
+                  setSelectedShowId('')
+                }}
+                className={`rounded-full border px-5 py-2 text-sm transition ${
+                  selectedFormat === format
+                    ? 'border-primary bg-primary text-white'
+                    : 'border-white/20 bg-white/5 hover:border-primary'
+                }`}
+              >
+                {format}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* DATE */}
+        <div className="mb-8">
+          <div className="mb-3 flex items-center gap-2">
+            <CalendarDays className="h-5 w-5 text-primary" />
+            <h3 className="font-semibold">Select Date</h3>
+          </div>
+
+          {dates.length === 0 ? (
+            <p className="text-sm text-gray-400">
+              No upcoming screenings match your selection.
+            </p>
+          ) : (
+            <div className="flex gap-3 overflow-x-auto pb-2">
+              {dates.map((date) => {
+                const parsed = new Date(`${date}T00:00:00`)
+
+                return (
+                  <button
+                    key={date}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDate(date)
+                      setSelectedShowId('')
+                    }}
+                    className={`flex min-w-20 flex-col items-center rounded-xl border px-4 py-3 transition ${
+                      selectedDate === date
+                        ? 'border-primary bg-primary text-white'
+                        : 'border-white/15 bg-white/5 hover:border-primary'
+                    }`}
+                  >
+                    <span className="text-xs">
+                      {parsed.toLocaleDateString('en-IN', {
+                        weekday: 'short',
+                      })}
+                    </span>
+                    <span className="text-xl font-bold">
+                      {parsed.getDate()}
+                    </span>
+                    <span className="text-xs">
+                      {parsed.toLocaleDateString('en-IN', {
+                        month: 'short',
+                      })}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* THEATRES AND SHOWTIMES */}
+        <div>
+          <div className="mb-4 flex items-center gap-2">
+            <MapPin className="h-5 w-5 text-primary" />
+            <h3 className="text-lg font-semibold">
+              Available Theatres & Showtimes
+            </h3>
+          </div>
+
+          {selectedShows.length === 0 ? (
+            <p className="rounded-xl border border-white/10 bg-white/5 p-5 text-sm text-gray-400">
+              No screenings available for the selected options.
+              Try another language, format or date.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {selectedShows.map((item, index) => {
+                const isSelected =
+                  selectedShowId === item.showId &&
+                  Boolean(item.showId)
+
+                return (
+                  <div
+                    key={
+                      item.showId ||
+                      `${item.theatre}-${item.timestamp}-${index}`
+                    }
+                    className={`rounded-xl border p-5 transition ${
+                      isSelected
+                        ? 'border-primary bg-primary/10'
+                        : 'border-white/10 bg-black/25'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <MapPin className="mt-1 h-5 w-5 shrink-0 text-primary" />
+                      <div>
+                        <h4 className="font-semibold">
+                          {item.theatre || 'Theatre not specified'}
+                        </h4>
+                        <p className="text-sm text-gray-400">
+                          {item.city || 'City not specified'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap gap-2 text-xs">
+                      <span className="rounded-md bg-white/10 px-3 py-1.5">
+                        {item.language || 'Language unavailable'}
+                      </span>
+                      <span className="rounded-md bg-white/10 px-3 py-1.5">
+                        {item.format}
+                      </span>
+                    </div>
+
+                    <div className="mt-4 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="flex items-center gap-2 text-sm font-semibold">
+                          <Clock className="h-4 w-4 text-primary" />
+                          {item.time}
+                        </p>
+                        {item.showPrice != null && (
+                          <p className="mt-2 text-sm text-gray-400">
+                            ₹{item.showPrice} per seat
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={!item.showId}
+                        onClick={() => setSelectedShowId(item.showId)}
+                        className={`rounded-lg border px-4 py-2 text-sm font-semibold transition disabled:opacity-40 ${
+                          isSelected
+                            ? 'border-primary bg-primary text-white'
+                            : 'border-primary text-primary hover:bg-primary hover:text-white'
+                        }`}
+                      >
+                        {isSelected ? 'Selected' : 'Select'}
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* CONTINUE */}
+        <div className="mt-8 flex flex-col items-start justify-between gap-4 border-t border-white/10 pt-6 sm:flex-row sm:items-center">
+          <div className="text-sm text-gray-400">
+            {selectedShow ? (
+              <p>
+                {selectedShow.language} • {selectedShow.format}
+                {' • '}
+                {selectedShow.theatre} • {selectedShow.time}
+              </p>
+            ) : (
+              <p>Select a showtime to continue.</p>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleBooking}
+            disabled={!selectedShow}
+            className="flex items-center justify-center gap-2 rounded-xl bg-primary px-7 py-3 font-semibold text-white transition hover:bg-primary-dull disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Continue to Seats
+            <Ticket className="h-5 w-5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export default DateSelect
