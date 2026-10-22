@@ -91,7 +91,6 @@ const MyBookings = () => {
             // Do not use an old cached response.
             headers: {
               Authorization: `Bearer ${token}`,
-              "Cache-Control": "no-cache",
             },
           }
         );
