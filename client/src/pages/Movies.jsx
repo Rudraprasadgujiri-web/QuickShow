@@ -8,24 +8,48 @@ import { Clapperboard } from "lucide-react";
 const Movies = () => {
   const { cityShows, selectedLocation } = useAppContext();
 
-  // Get unique movies with upcoming shows in the selected city
+  const city = selectedLocation?.city || "your city";
+
   const movies = useMemo(() => {
     const uniqueMovies = new Map();
     const now = Date.now();
 
-    for (const show of cityShows || []) {
-      if (!show.movie || typeof show.movie !== "object") {
+    for (const item of cityShows || []) {
+      if (!item || typeof item !== "object") {
         continue;
       }
 
-      const showTime = new Date(show.showDateTime).getTime();
+      // Support both populated Show records
+      // and direct Movie objects.
+      const isShow = Boolean(
+        item.showDateTime || item.movie !== undefined
+      );
 
-      // Skip expired or invalid showtimes
-      if (!Number.isFinite(showTime) || showTime < now) {
+      const movie = isShow ? item.movie : item;
+
+      if (!movie || typeof movie !== "object") {
         continue;
       }
 
-      const movie = show.movie;
+      // Only filter by showtime when this item
+      // actually represents a scheduled show.
+      if (isShow) {
+        const showTime = new Date(
+          item.showDateTime
+        ).getTime();
+
+        if (!Number.isFinite(showTime) || showTime < now) {
+          continue;
+        }
+      }
+
+      // Exclude hidden or archived movies.
+      if (
+        movie.isListed === false ||
+        movie.isArchived === true
+      ) {
+        continue;
+      }
 
       const movieId =
         movie._id ??
@@ -34,6 +58,8 @@ const Movies = () => {
 
       if (!movieId) continue;
 
+      // Group all languages, formats and showtimes
+      // under one movie card.
       const key = String(movieId);
 
       if (!uniqueMovies.has(key)) {
@@ -46,79 +72,71 @@ const Movies = () => {
 
   return (
     <div
-      className="relative my-40 mb-60 min-h-[80vh]
-        overflow-hidden px-6 md:px-16
-        lg:px-40 xl:px-44"
+      className="
+        relative min-h-[80vh]
+        overflow-hidden
+        px-5 pb-24 pt-32
+        sm:px-8
+        md:px-12
+        lg:px-16
+        xl:px-20
+      "
     >
       <BlurCircle top="150px" left="0px" />
       <BlurCircle bottom="50px" right="50px" />
 
-      <div className="relative z-10">
-        {/* Page heading */}
+      <div className="relative z-10 mx-auto max-w-[1150px]">
         <div className="mb-8">
-          <p
-            className="mb-2 text-xs font-semibold
-              uppercase tracking-widest text-primary"
-          >
+          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">
             Quick Show
           </p>
 
-          <h1
-            className="text-2xl font-bold text-white
-              sm:text-3xl"
-          >
-            Now Showing in {selectedLocation.city}
+          <h1 className="text-2xl font-bold text-white sm:text-3xl">
+            Now Showing in {city}
           </h1>
 
           <p className="mt-2 text-sm text-gray-400">
-            Explore movies currently scheduled in{" "}
-            {selectedLocation.city}.
+            Explore movies currently scheduled in {city}.
           </p>
         </div>
 
-        {/* Movie list */}
         {movies.length > 0 ? (
           <div
-            className="grid grid-cols-2 gap-5
-              sm:gap-6 md:grid-cols-3
-              lg:grid-cols-4 xl:grid-cols-4"
+            className="
+              grid grid-cols-2
+              justify-items-center
+              gap-x-3 gap-y-6
+              sm:gap-x-4
+              md:grid-cols-3
+              lg:grid-cols-4
+              lg:gap-x-5
+              lg:gap-y-7
+            "
           >
             {movies.map((movie) => (
               <MovieCard
-                movie={movie}
                 key={String(
-                  movie._id ?? movie.id ?? movie.tmdbId
+                  movie._id ??
+                  movie.id ??
+                  movie.tmdbId
                 )}
+                movie={movie}
               />
             ))}
           </div>
         ) : (
-          <div
-            className="flex min-h-[400px]
-              flex-col items-center
-              justify-center rounded-2xl
-              border border-white/10
-              bg-white/[0.03] px-6 text-center"
-          >
-            <Clapperboard
-              className="mb-5 h-14 w-14
-                text-gray-500"
-            />
+          <div className="flex min-h-[360px] flex-col items-center justify-center rounded-2xl border border-white/10 bg-white/[0.03] px-6 text-center">
+            <Clapperboard className="mb-5 h-12 w-12 text-gray-500" />
 
-            <h2
-              className="text-xl font-semibold
-                text-white"
-            >
-              No movies available in {selectedLocation.city}
+            <h2 className="text-lg font-semibold text-white">
+              No movies available in {city}
             </h2>
 
-            <p
-              className="mt-3 max-w-md text-sm
-                leading-6 text-gray-400"
-            >
+            <p className="mt-3 max-w-md text-sm leading-6 text-gray-400">
               There are currently no upcoming movie
               shows scheduled in this city.
-              Please select another city or check back later.
+              Please select another city or
+              check back later.
             </p>
           </div>
         )}

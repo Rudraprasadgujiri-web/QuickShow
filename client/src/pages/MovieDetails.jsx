@@ -135,6 +135,7 @@ const MovieDetails = () => {
     [show]
   )
 
+  // Read only scheduled screenings in the selected city.
   const availableOptions = useMemo(() => {
     const records = Array.isArray(dateTime)
       ? dateTime
@@ -142,28 +143,64 @@ const MovieDetails = () => {
         ? Object.values(dateTime).flat()
         : []
 
-    const screenings = records.filter(
-      (item) => item && typeof item === 'object'
-    )
+    const now = Date.now()
+    const screenings = records.filter((item) => {
+      if (!item || typeof item !== 'object') return false
+      if (item.showDateTime) {
+        const timestamp = new Date(item.showDateTime).getTime()
+        if (!Number.isFinite(timestamp) || timestamp < now) return false
+      }
+      if (item.city && String(item.city).trim().toLowerCase() !== city.trim().toLowerCase()) {
+        return false
+      }
+      return true
+    })
 
-    const languages = [
-      ...new Set(
-        screenings
-          .map((item) => normalizeLanguage(item.language))
-          .filter(Boolean)
-      ),
-    ]
+    const languages = [...new Set(
+      screenings.map((item) => normalizeLanguage(item.language)).filter(Boolean)
+    )]
 
-    const formats = [
-      ...new Set(
-        screenings.map(
-          (item) => item.format || item.screenFormat || '2D'
+    const formats = [...new Set(
+      screenings
+        .filter((item) =>
+          !selectedLanguage || normalizeLanguage(item.language) === selectedLanguage
         )
-      ),
-    ]
+        .map((item) => String(item.format || item.screenFormat || '2D').toUpperCase())
+    )]
 
     return { languages, formats }
-  }, [dateTime])
+  }, [dateTime, city, selectedLanguage])
+
+  // A movie may have many show records for different languages/formats.
+  // Recommendations must show only one card per movie.
+  const recommendedMovies = useMemo(() => {
+    const unique = new Map()
+    const now = Date.now()
+
+    for (const item of shows || []) {
+      if (!item || typeof item !== 'object') continue
+      const candidate = item.movie && typeof item.movie === 'object'
+        ? item.movie
+        : item
+      const movieId = candidate._id ?? candidate.id ?? candidate.tmdbId
+      if (movieId == null) continue
+      if (String(movieId) === String(id)) continue
+      if (candidate.isListed === false || candidate.isArchived === true) continue
+
+      if (item.showDateTime) {
+        const time = new Date(item.showDateTime).getTime()
+        if (!Number.isFinite(time) || time < now) continue
+      }
+      if (item.city && String(item.city).trim().toLowerCase() !== city.trim().toLowerCase()) {
+        continue
+      }
+
+      const key = String(movieId)
+      if (!unique.has(key)) unique.set(key, candidate)
+    }
+
+    return [...unique.values()].slice(0, 4)
+  }, [shows, id, city])
 
   const movie = show?.movie
   const trailer = show?.trailer || null
@@ -232,14 +269,13 @@ const MovieDetails = () => {
 
   const openBookingModal = () => {
     const languages = availableOptions.languages
-    const formats = availableOptions.formats
-
-    setSelectedLanguage(
-      languages.length === 1 ? languages[0] : ''
-    )
-    setSelectedFormat(
-      formats.length === 1 ? formats[0] : ''
-    )
+    if (languages.length === 0) {
+      toast.error('No upcoming showtimes available in this city')
+      return
+    }
+    // Reset selection each time; formats are calculated for the chosen language.
+    setSelectedLanguage(languages.length === 1 ? languages[0] : '')
+    setSelectedFormat('')
     setShowBookingModal(true)
   }
 
@@ -533,27 +569,22 @@ const MovieDetails = () => {
 />
         </section>
 
-        {/* RECOMMENDATIONS */}
+        {/* RECOMMENDATIONS: unique movies, not duplicate language shows */}
         <section className="pt-16">
-          <h2 className="mb-8 text-xl font-semibold">
-            You May Also Like
-          </h2>
+          <h2 className="mb-8 text-xl font-semibold">You May Also Like</h2>
 
-          <div className="flex flex-wrap gap-8 max-sm:justify-center">
-            {shows
-              .filter(
-                (item) =>
-                  String(item._id) !== String(movie._id) &&
-                  String(item._id) !== String(id)
-              )
-              .slice(0, 4)
-              .map((movieItem) => (
+          {recommendedMovies.length > 0 ? (
+            <div className="grid grid-cols-2 justify-items-center gap-4 sm:grid-cols-3 lg:grid-cols-4 lg:gap-6">
+              {recommendedMovies.map((movieItem) => (
                 <MovieCard
-                  key={movieItem._id || movieItem.id}
+                  key={String(movieItem._id ?? movieItem.id ?? movieItem.tmdbId)}
                   movie={movieItem}
                 />
               ))}
-          </div>
+            </div>
+          ) : (
+            <p className="text-sm text-gray-400">No other movies are currently available.</p>
+          )}
 
           <div className="mt-14 flex justify-center">
             <button
@@ -614,7 +645,16 @@ const MovieDetails = () => {
                         key={language}
                         onClick={() => {
                           setSelectedLanguage(language)
-                          setSelectedFormat('')
+                          const matching = availableOptions.languages.includes(language)
+                            ? [...new Set(
+                                (Array.isArray(dateTime) ? dateTime : Object.values(dateTime || {}).flat())
+                                  .filter((entry) => entry && normalizeLanguage(entry.language) === language)
+                                  .filter((entry) => !entry.city || String(entry.city).trim().toLowerCase() === city.trim().toLowerCase())
+                                  .filter((entry) => !entry.showDateTime || new Date(entry.showDateTime).getTime() >= Date.now())
+                                  .map((entry) => String(entry.format || entry.screenFormat || '2D').toUpperCase())
+                              )]
+                            : []
+                          setSelectedFormat(matching.length === 1 ? matching[0] : '')
                         }}
                         className={`rounded-full border px-4 py-2 text-sm font-medium transition ${
                           selectedLanguage === language

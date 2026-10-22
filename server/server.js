@@ -50,6 +50,8 @@ app.use(
       );
     },
     credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
   })
 );
 
@@ -58,7 +60,7 @@ app.use(
 // ==========================================
 
 app.get("/api/health", (req, res) => {
-  res.status(200).json({
+  return res.status(200).json({
     success: true,
     message: "Quick Show server is running",
   });
@@ -91,16 +93,8 @@ const ensureDB = async (req, res, next) => {
 // 5. STRIPE WEBHOOK
 // ==========================================
 
-// IMPORTANT:
-// Stripe requires the original raw request body
-// to verify the webhook signature.
-//
-// This route must appear BEFORE express.json()
-// and BEFORE Clerk authentication middleware.
-//
-// Do not expose this endpoint through the
-// customer booking authentication flow.
-// Stripe authenticates using its webhook signature.
+// Keep Stripe webhook before express.json()
+// so the webhook signature can be verified.
 
 app.post(
   "/api/stripe/webhook",
@@ -127,24 +121,29 @@ app.use(express.json());
 // 8. API ROUTES
 // ==========================================
 
+// Movie discovery, details and shows
 app.use(
   "/api/show",
   ensureDB,
   showRouter
 );
 
+// Seat booking and payments
 app.use(
   "/api/booking",
   ensureDB,
   bookingRouter
 );
 
+// Admin dashboard, movie management,
+// permanent deletion and QR ticket scanning
 app.use(
   "/api/admin",
   ensureDB,
   adminRouter
 );
 
+// Customer profile, favorites and bookings
 app.use(
   "/api/user",
   ensureDB,
@@ -162,17 +161,31 @@ app.use(
 // ==========================================
 
 app.get("/", (req, res) => {
-  res.status(200).send(
+  return res.status(200).send(
     "Quick Show server is running"
   );
 });
 
 // ==========================================
-// 10. START LOCAL DEVELOPMENT SERVER
+// 10. API 404 HANDLER
 // ==========================================
 
-// Vercel imports the Express app directly.
-// Only start app.listen() for local development.
+// This helps identify requests that do not
+// match any registered backend route.
+
+app.use("/api", (req, res) => {
+  return res.status(404).json({
+    success: false,
+    message: `API route not found: ${req.method} ${req.originalUrl}`,
+  });
+});
+
+// ==========================================
+// 11. START LOCAL DEVELOPMENT SERVER
+// ==========================================
+
+// Vercel imports this Express app directly.
+// Start app.listen() only in local development.
 
 if (!process.env.VERCEL) {
   connectDB()
@@ -181,18 +194,23 @@ if (!process.env.VERCEL) {
         console.log(
           `Quick Show server listening on port ${port}`
         );
+
+        console.log(
+          `Health: http://localhost:${port}/api/health`
+        );
+
+        console.log(
+          "Admin permanent delete route: DELETE /api/admin/movies/:movieId/permanent"
+        );
       });
     })
     .catch((error) => {
-      console.error(
-        "Failed to connect to MongoDB:",
-        {
-          name: error.name,
-          message: error.message,
-          code: error.code,
-          cause: error.cause?.message,
-        }
-      );
+      console.error("Failed to connect to MongoDB:", {
+        name: error.name,
+        message: error.message,
+        code: error.code,
+        cause: error.cause?.message,
+      });
 
       process.exit(1);
     });

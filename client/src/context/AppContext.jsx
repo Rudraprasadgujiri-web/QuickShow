@@ -41,7 +41,8 @@ const normalizeMovie = (movie) => {
         poster_path: movie.poster_path || null,
         backdrop_path: movie.backdrop_path || null,
         genres: Array.isArray(movie.genres) ? movie.genres : [],
-        vote_average: movie.vote_average ?? null,
+        vote_average: movie.vote_average ?? movie.voteAverage ?? null,
+        vote_count: movie.vote_count ?? movie.voteCount ?? 0,
         release_date: movie.release_date || "",
     };
 };
@@ -279,6 +280,20 @@ export const AppProvider = ({ children }) => {
                 .map(normalizeShow)
                 .filter(Boolean);
 
+            if (import.meta.env.DEV) {
+                console.log("[Quick Show] /api/show/all:", data);
+                console.log("[Quick Show] Total shows:", normalizedShows.length);
+                console.table(
+                    normalizedShows.map((show) => ({
+                        movie: show.movie?.title || "Missing movie",
+                        city: show.city || show.location?.city || "Missing city",
+                        country: show.country || show.location?.country || "Not provided",
+                        showDateTime: show.showDateTime,
+                        isListed: show.movie?.isListed,
+                    }))
+                );
+            }
+
             setShows(normalizedShows);
         } catch (error) {
             const message =
@@ -323,6 +338,12 @@ export const AppProvider = ({ children }) => {
             return true;
         });
     }, [shows, selectedLocation.city, selectedLocation.country]);
+
+    useEffect(() => {
+        if (!import.meta.env.DEV || showsLoading) return;
+        console.log("[Quick Show] Selected city:", selectedLocation.city);
+        console.log("[Quick Show] Shows in selected city:", cityShows.length);
+    }, [cityShows, selectedLocation.city, showsLoading]);
 
     const fetchFavoriteMovies = useCallback(async () => {
         if (!isAuthLoaded || !isUserLoaded) return;

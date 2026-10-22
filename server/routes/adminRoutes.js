@@ -11,6 +11,7 @@ import {
   getAllMovies,
   addMovie,
   removeMovie,
+  deleteMoviePermanently,
 } from "../controllers/adminController.js";
 
 // QR Ticket Controllers
@@ -53,22 +54,33 @@ adminRouter.get(
 // MOVIE MANAGEMENT APIs
 // ===============================
 
+// Get listed and hidden movies
 adminRouter.get(
   "/movies",
   protectAdmin,
   getAllMovies
 );
 
+// Add or restore movie
 adminRouter.post(
   "/movies",
   protectAdmin,
   addMovie
 );
 
+// Hide movie without deleting it
 adminRouter.patch(
   "/movies/:movieId/remove",
   protectAdmin,
   removeMovie
+);
+
+// Permanently delete movie
+// Only permitted if the movie has no shows
+adminRouter.delete(
+  "/movies/:movieId/permanent",
+  protectAdmin,
+  deleteMoviePermanently
 );
 
 // ===============================
