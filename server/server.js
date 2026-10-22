@@ -1,21 +1,30 @@
+
 import dns from "node:dns";
 
 dns.setServers(["8.8.8.8", "1.1.1.1"]);
+
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import { clerkMiddleware } from "@clerk/express";
-import trailerRouter from "./routes/trailerRoutes.js";
+
 import connectDB from "./configs/db.js";
 
+import trailerRouter from "./routes/trailerRoutes.js";
 import showRouter from "./routes/showRoutes.js";
 import bookingRouter from "./routes/bookingRoutes.js";
 import adminRouter from "./routes/adminRoutes.js";
 import userRouter from "./routes/userRoutes.js";
 
+import { stripeWebhooks } from "./controllers/stripeWebhooks.js";
+
 const app = express();
+
 const port = process.env.PORT || 3000;
 
+// ==========================================
+// 1. ALLOWED FRONTEND ORIGINS
+// ==========================================
 
 const allowedOrigins = [
   "http://localhost:5173",
@@ -25,8 +34,10 @@ const allowedOrigins = [
   "https://quick-show-76uynif6h-rudra-d07b.vercel.app",
 ];
 
+// ==========================================
+// 2. CORS CONFIGURATION
+// ==========================================
 
-// CORS configuration
 app.use(
   cors({
     origin: (origin, callback) => {
@@ -34,14 +45,18 @@ app.use(
         return callback(null, true);
       }
 
-      return callback(new Error("Origin not allowed by CORS"));
+      return callback(
+        new Error("Origin not allowed by CORS")
+      );
     },
     credentials: true,
   })
 );
 
-// Health check: confirms that Express is responding.
-// It does not independently verify MongoDB connectivity.
+// ==========================================
+// 3. HEALTH CHECK
+// ==========================================
+
 app.get("/api/health", (req, res) => {
   res.status(200).json({
     success: true,
@@ -49,15 +64,10 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Clerk authentication middleware
-app.use(clerkMiddleware());
+// ==========================================
+// 4. DATABASE CONNECTION MIDDLEWARE
+// ==========================================
 
-// Parse JSON request bodies.
-// Keep any Stripe webhook that needs express.raw()
-// registered before express.json().
-app.use(express.json());
-
-// Ensure MongoDB is connected before accessing database routes.
 const ensureDB = async (req, res, next) => {
   try {
     await connectDB();
@@ -77,35 +87,112 @@ const ensureDB = async (req, res, next) => {
   }
 };
 
-// API routes
-app.use("/api/show", ensureDB, showRouter);
-app.use("/api/booking", ensureDB, bookingRouter);
-app.use("/api/admin", ensureDB, adminRouter);
-app.use("/api/user", ensureDB, userRouter);
-// TMDB movie trailers
-app.use("/api/trailers", trailerRouter);
+// ==========================================
+// 5. STRIPE WEBHOOK
+// ==========================================
 
-// Root route
+// IMPORTANT:
+// Stripe requires the original raw request body
+// to verify the webhook signature.
+//
+// This route must appear BEFORE express.json()
+// and BEFORE Clerk authentication middleware.
+//
+// Do not expose this endpoint through the
+// customer booking authentication flow.
+// Stripe authenticates using its webhook signature.
+
+app.post(
+  "/api/stripe/webhook",
+  express.raw({
+    type: "application/json",
+  }),
+  ensureDB,
+  stripeWebhooks
+);
+
+// ==========================================
+// 6. CLERK AUTHENTICATION
+// ==========================================
+
+app.use(clerkMiddleware());
+
+// ==========================================
+// 7. JSON BODY PARSER
+// ==========================================
+
+app.use(express.json());
+
+// ==========================================
+// 8. API ROUTES
+// ==========================================
+
+app.use(
+  "/api/show",
+  ensureDB,
+  showRouter
+);
+
+app.use(
+  "/api/booking",
+  ensureDB,
+  bookingRouter
+);
+
+app.use(
+  "/api/admin",
+  ensureDB,
+  adminRouter
+);
+
+app.use(
+  "/api/user",
+  ensureDB,
+  userRouter
+);
+
+// TMDB movie trailers
+app.use(
+  "/api/trailers",
+  trailerRouter
+);
+
+// ==========================================
+// 9. ROOT ROUTE
+// ==========================================
+
 app.get("/", (req, res) => {
-  res.status(200).send("Quick Show server is running");
+  res.status(200).send(
+    "Quick Show server is running"
+  );
 });
 
-// Start the local development server.
-// Vercel imports the Express app instead.
+// ==========================================
+// 10. START LOCAL DEVELOPMENT SERVER
+// ==========================================
+
+// Vercel imports the Express app directly.
+// Only start app.listen() for local development.
+
 if (!process.env.VERCEL) {
   connectDB()
     .then(() => {
       app.listen(port, () => {
-        console.log(`Server listening on port ${port}`);
+        console.log(
+          `Quick Show server listening on port ${port}`
+        );
       });
     })
     .catch((error) => {
-      console.error("Failed to connect to MongoDB:", {
-        name: error.name,
-        message: error.message,
-        code: error.code,
-        cause: error.cause?.message,
-      });
+      console.error(
+        "Failed to connect to MongoDB:",
+        {
+          name: error.name,
+          message: error.message,
+          code: error.code,
+          cause: error.cause?.message,
+        }
+      );
 
       process.exit(1);
     });

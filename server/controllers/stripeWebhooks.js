@@ -1,6 +1,6 @@
-
 import Stripe from "stripe";
 import mongoose from "mongoose";
+import { randomBytes } from "node:crypto";
 import Booking from "../models/Booking.js";
 import Show from "../models/Show.js";
 import { inngest } from "../inngest/index.js";
@@ -12,22 +12,24 @@ class SeatConfirmationError extends Error {
   }
 }
 
+const getPaymentIntentId = (checkout) =>
+  typeof checkout.payment_intent === "string"
+    ? checkout.payment_intent
+    : checkout.payment_intent?.id || null;
+
 export const stripeWebhooks = async (request, response) => {
   if (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET) {
     console.error("Stripe webhook environment variables are missing.");
     return response.status(500).send("Webhook configuration error");
   }
 
-  const stripeInstance = new Stripe(process.env.STRIPE_SECRET_KEY);
-  const signature = request.headers["stripe-signature"];
-
+  const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
   let event;
 
-  // 1. Verify that this request genuinely came from Stripe.
   try {
-    event = stripeInstance.webhooks.constructEvent(
+    event = stripe.webhooks.constructEvent(
       request.body,
-      signature,
+      request.headers["stripe-signature"],
       process.env.STRIPE_WEBHOOK_SECRET
     );
   } catch (error) {
@@ -35,95 +37,105 @@ export const stripeWebhooks = async (request, response) => {
     return response.status(400).send("Invalid webhook signature");
   }
 
-  // 2. Process successful Checkout payments only.
-  const supportedEvents = [
-    "checkout.session.completed",
-    "checkout.session.async_payment_succeeded",
-  ];
-
-  if (!supportedEvents.includes(event.type)) {
-    return response.json({ received: true });
-  }
-
-  const checkout = event.data.object;
-
-  // For the completed event, payment may still be pending.
   if (
-    event.type === "checkout.session.completed" &&
-    checkout.payment_status !== "paid"
+    event.type !== "checkout.session.completed" &&
+    event.type !== "checkout.session.async_payment_succeeded"
   ) {
     return response.json({ received: true });
   }
 
-  const bookingId = checkout.metadata?.bookingId;
+  const checkout = event.data.object;
+  if (checkout.payment_status !== "paid") {
+    return response.json({ received: true });
+  }
 
+  const bookingId = checkout.metadata?.bookingId;
   if (!bookingId || !mongoose.isValidObjectId(bookingId)) {
-    console.error("Missing or invalid bookingId in Stripe metadata.");
+    console.error("Missing or invalid booking ID in Stripe metadata.");
     return response.status(400).send("Invalid booking metadata");
   }
 
-  // We need a payment intent if the seats cannot be confirmed
-  // and the payment must be refunded.
-  const paymentIntentId =
-    typeof checkout.payment_intent === "string"
-      ? checkout.payment_intent
-      : checkout.payment_intent?.id;
-
-  let bookingConfirmed = false;
+  const paymentIntentId = getPaymentIntentId(checkout);
+  let newlyConfirmed = false;
 
   try {
-    // 3. Confirm the seats and mark the booking paid atomically.
     const mongoSession = await mongoose.startSession();
 
     try {
       await mongoSession.withTransaction(async () => {
-        const booking = await Booking.findById(bookingId).session(
-          mongoSession
-        );
+        // Read hidden ticketToken explicitly for existing records.
+        const booking = await Booking.findById(bookingId)
+          .select("+ticketToken")
+          .session(mongoSession);
 
         if (!booking) {
-          throw new SeatConfirmationError("Booking was not found.");
+          // A paid checkout without its booking needs manual investigation.
+          throw new Error("Paid booking was not found.");
         }
 
-        // Prevent a second webhook from confirming the same booking again.
+        const expectedPaise = Math.round(Number(booking.amount) * 100);
+        if (
+          checkout.mode !== "payment" ||
+          checkout.currency?.toLowerCase() !== "inr" ||
+          !Number.isSafeInteger(expectedPaise) ||
+          expectedPaise < 50 ||
+          checkout.amount_total !== expectedPaise
+        ) {
+          throw new Error("Stripe currency or payment amount mismatch.");
+        }
+
+        // Duplicate webhook: do not reserve seats or issue a second token.
+        // Repair a previously paid booking that has no ticket yet.
         if (booking.isPaid) {
-          bookingConfirmed = true;
+          if (!booking.ticketToken || !booking.ticketIssuedAt) {
+            booking.ticketToken = booking.ticketToken || randomBytes(32).toString("hex");
+            booking.ticketIssuedAt = booking.ticketIssuedAt || new Date();
+            await booking.save({ session: mongoSession });
+          }
           return;
         }
 
-        // Check every seat: it must still be unbooked and held
-        // by this booking's user.
-        const seatConditions = booking.bookedSeats.flatMap((seat) => [
+        const seats = booking.bookedSeats;
+        if (
+          !Array.isArray(seats) ||
+          seats.length === 0 ||
+          seats.length > 5 ||
+          new Set(seats).size !== seats.length ||
+          !seats.every((seat) => /^[A-J][1-9]$/.test(seat))
+        ) {
+          throw new Error("Invalid booked seats.");
+        }
+
+        // Ensure all seats are still available and held by this customer.
+        const now = new Date();
+        const seatConditions = seats.flatMap((seat) => [
           { [`occupiedSeats.${seat}`]: { $exists: false } },
           {
             seatLocks: {
               $elemMatch: {
                 seatId: seat,
                 userId: booking.user,
-                expiresAt: { $gt: new Date() },
+                expiresAt: { $gt: now },
               },
             },
           },
         ]);
 
         const occupiedSeatUpdates = Object.fromEntries(
-          booking.bookedSeats.map((seat) => [
+          seats.map((seat) => [
             `occupiedSeats.${seat}`,
             booking._id.toString(),
           ])
         );
 
         const showUpdate = await Show.updateOne(
-          {
-            _id: booking.show,
-            $and: seatConditions,
-          },
+          { _id: booking.show, $and: seatConditions },
           {
             $set: occupiedSeatUpdates,
             $pull: {
               seatLocks: {
                 userId: booking.user,
-                seatId: { $in: booking.bookedSeats },
+                seatId: { $in: seats },
               },
             },
           },
@@ -132,64 +144,67 @@ export const stripeWebhooks = async (request, response) => {
 
         if (showUpdate.modifiedCount !== 1) {
           throw new SeatConfirmationError(
-            "Seats are no longer available or their holds have expired."
+            "Seats are unavailable or the payment hold expired."
           );
         }
 
         booking.isPaid = true;
         booking.paymentLink = "";
+        booking.ticketToken = booking.ticketToken || randomBytes(32).toString("hex");
+        booking.ticketIssuedAt = booking.ticketIssuedAt || new Date();
+        booking.isCheckedIn = false;
+        booking.checkedInAt = null;
+        booking.checkedInBy = null;
         await booking.save({ session: mongoSession });
-
-        bookingConfirmed = true;
+        newlyConfirmed = true;
       });
     } finally {
       await mongoSession.endSession();
     }
 
-    if (!bookingConfirmed) {
-      throw new Error("Booking confirmation did not complete.");
+    // Send the existing confirmation workflow only for a new confirmation.
+    if (newlyConfirmed) {
+      try {
+        await inngest.send({
+          id: `show-booked-${bookingId}`,
+          name: "app/show.booked",
+          data: { bookingId },
+        });
+      } catch (notificationError) {
+        // Payment and ticket are already committed; never refund for email failure.
+        console.error("Booking notification failed:", notificationError);
+      }
     }
-
-    // 4. Trigger the existing booking confirmation email workflow.
-    // Use a stable event ID to help prevent duplicate event processing.
-    await inngest.send({
-      id: `show-booked-${bookingId}`,
-      name: "app/show.booked",
-      data: { bookingId },
-    });
 
     return response.json({ received: true });
   } catch (error) {
     console.error("Stripe webhook processing error:", error);
 
-    // If payment succeeded but the seats cannot be confirmed,
-    // refund the payment instead of silently losing the money.
     if (error instanceof SeatConfirmationError) {
+      // Recheck in case another webhook confirmed this booking concurrently.
+      const currentBooking = await Booking.findById(bookingId).lean().catch(() => null);
+      if (currentBooking?.isPaid) {
+        return response.json({ received: true });
+      }
+
       if (!paymentIntentId) {
-        console.error("Cannot refund: payment intent is missing.");
         return response.status(500).send("Refund requires manual review");
       }
 
       try {
-        await stripeInstance.refunds.create(
+        await stripe.refunds.create(
           { payment_intent: paymentIntentId },
-          { idempotencyKey: `seat-conflict-refund-${bookingId}` }
+          { idempotencyKey: `seat-conflict-refund-${paymentIntentId}` }
         );
-
-        console.error(
-          `Payment refunded because booking ${bookingId} could not be confirmed.`
-        );
-
-        return response.json({
-          received: true,
-          refunded: true,
-        });
+        console.error(`Payment refunded for booking ${bookingId}: seats unavailable.`);
+        return response.json({ received: true, refunded: true });
       } catch (refundError) {
-        console.error("Refund failed:", refundError.message);
+        console.error("Refund failed:", refundError);
         return response.status(500).send("Refund failed; retry required");
       }
     }
 
+    // Other errors (including DB outages) should retry, not automatically refund.
     return response.status(500).send("Webhook processing failed");
   }
 };

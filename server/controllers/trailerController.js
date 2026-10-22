@@ -1,45 +1,49 @@
 
-const TMDB_URL = "https://api.themoviedb.org/3";
+import { tmdbGet } from "../utils/tmdbClient.js";
 
-// Configuration
-const CACHE_DURATION = 30 * 60 * 1000;
+/* -------------------- CONFIGURATION -------------------- */
+
+const CACHE_DURATION = 60 * 60 * 1000;
+const EMPTY_CACHE_DURATION = 2 * 60 * 1000;
+
 const RECENT_DAYS = 60;
 const MAX_TRAILERS = 40;
 const PAGES_PER_LANGUAGE = 3;
-const TRAILER_BATCH_SIZE = 6;
+const TRAILER_BATCH_SIZE = 3;
 
-// Target approximately 75% Indian trailers
 const INDIAN_TARGET = 30;
 const ENGLISH_TARGET = 10;
+
+const INDIAN_LANGUAGES = [
+  "hi",
+  "te",
+  "ta",
+  "ml",
+  "kn",
+  "mr",
+  "bn",
+  "pa",
+  "gu",
+];
+
+const ENGLISH_LANGUAGE = "en";
 
 let cachedTrailers = [];
 let cacheExpiresAt = 0;
 let pendingRequest = null;
 
-// Indian movie languages
-const INDIAN_LANGUAGES = [
-  "hi", // Hindi
-  "te", // Telugu
-  "ta", // Tamil
-  "ml", // Malayalam
-  "kn", // Kannada
-  "mr", // Marathi
-  "bn", // Bengali
-  "pa", // Punjabi
-  "gu", // Gujarati
-];
+const sleep = (ms) =>
+  new Promise((resolve) => setTimeout(resolve, ms));
 
-const ENGLISH_LANGUAGE = "en";
+/* -------------------- DATE HELPERS -------------------- */
 
-// Convert date to YYYY-MM-DD
 const formatDate = (date) =>
   date.toISOString().split("T")[0];
 
-// Calculate last 60 days
 const getReleaseDateRange = () => {
   const today = new Date();
-
   const start = new Date(today);
+
   start.setUTCDate(
     start.getUTCDate() - RECENT_DAYS
   );
@@ -50,9 +54,12 @@ const getReleaseDateRange = () => {
   };
 };
 
-// Validate movie release date
-const isRecentMovie = (movie, startDate, endDate) => {
-  const releaseDate = movie.release_date;
+const isRecentMovie = (
+  movie,
+  startDate,
+  endDate
+) => {
+  const releaseDate = movie?.release_date;
 
   return (
     typeof releaseDate === "string" &&
@@ -61,42 +68,8 @@ const isRecentMovie = (movie, startDate, endDate) => {
   );
 };
 
-// TMDB API helper
-const tmdbRequest = async (path, params = {}) => {
-  const token = process.env.TMDB_API_KEY?.trim();
+/* -------------------- MOVIE DISCOVERY -------------------- */
 
-  if (!token) {
-    throw new Error(
-      "TMDB_API_KEY is missing from server environment."
-    );
-  }
-
-  const url = new URL(`${TMDB_URL}${path}`);
-
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== null) {
-      url.searchParams.set(key, String(value));
-    }
-  });
-
-  const response = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      accept: "application/json",
-    },
-    signal: AbortSignal.timeout(15000),
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      `TMDB request failed: ${response.status}`
-    );
-  }
-
-  return response.json();
-};
-
-// Discover movies from multiple pages
 const getMoviesByLanguage = async (
   language,
   startDate,
@@ -110,7 +83,7 @@ const getMoviesByLanguage = async (
     page++
   ) {
     try {
-      const data = await tmdbRequest(
+      const data = await tmdbGet(
         "/discover/movie",
         {
           with_original_language: language,
@@ -122,13 +95,14 @@ const getMoviesByLanguage = async (
         }
       );
 
-      const recentMovies = (data.results || []).filter(
-        (movie) =>
-          isRecentMovie(
-            movie,
-            startDate,
-            endDate
-          )
+      const recentMovies = (
+        data.results || []
+      ).filter((movie) =>
+        isRecentMovie(
+          movie,
+          startDate,
+          endDate
+        )
       );
 
       movies.push(...recentMovies);
@@ -140,9 +114,10 @@ const getMoviesByLanguage = async (
         break;
       }
     } catch (error) {
-      console.error(
-        `Discovery failed for ${language}, page ${page}:`,
-        error.message
+      console.warn(
+        `TMDB discovery unavailable: ${language}, page ${page}`,
+        error.cause?.code ||
+          error.message
       );
 
       break;
@@ -152,12 +127,11 @@ const getMoviesByLanguage = async (
   return movies;
 };
 
-// Get the best available YouTube trailer
+/* -------------------- GET MOVIE TRAILER -------------------- */
+
 const getMovieTrailer = async (movie) => {
   try {
-    // Request video metadata without restricting
-    // results to English only
-    const data = await tmdbRequest(
+    const data = await tmdbGet(
       `/movie/${movie.id}/videos`,
       {
         language: "en-US",
@@ -166,22 +140,23 @@ const getMovieTrailer = async (movie) => {
 
     let videos = data.results || [];
 
-    // Try original language when English trailer is missing
     const hasTrailer = videos.some(
       (video) =>
         video.site === "YouTube" &&
-        video.type === "Trailer"
+        video.type === "Trailer" &&
+        video.key
     );
 
-    if (!hasTrailer) {
-      const originalLanguage =
-        movie.original_language;
-
-      if (originalLanguage) {
-        const fallback = await tmdbRequest(
+    if (
+      !hasTrailer &&
+      movie.original_language &&
+      movie.original_language !== "en"
+    ) {
+      try {
+        const fallback = await tmdbGet(
           `/movie/${movie.id}/videos`,
           {
-            language: originalLanguage,
+            language: movie.original_language,
           }
         );
 
@@ -189,6 +164,8 @@ const getMovieTrailer = async (movie) => {
           ...videos,
           ...(fallback.results || []),
         ];
+      } catch (error) {
+        // Continue with available English videos.
       }
     }
 
@@ -197,15 +174,19 @@ const getMovieTrailer = async (movie) => {
         (video) =>
           video.site === "YouTube" &&
           video.type === "Trailer" &&
-          video.official === true
+          video.official === true &&
+          video.key
       ) ||
       videos.find(
         (video) =>
           video.site === "YouTube" &&
-          video.type === "Trailer"
+          video.type === "Trailer" &&
+          video.key
       );
 
-    if (!trailer?.key) return null;
+    if (!trailer) {
+      return null;
+    }
 
     const image = movie.backdrop_path
       ? `https://image.tmdb.org/t/p/w780${movie.backdrop_path}`
@@ -213,7 +194,9 @@ const getMovieTrailer = async (movie) => {
         ? `https://image.tmdb.org/t/p/w500${movie.poster_path}`
         : null;
 
-    if (!image) return null;
+    if (!image) {
+      return null;
+    }
 
     return {
       id: movie.id,
@@ -230,23 +213,34 @@ const getMovieTrailer = async (movie) => {
       videoKey: trailer.key,
     };
   } catch (error) {
-    console.error(
-      `Trailer fetch failed for ${movie.id}:`,
-      error.message
+    console.warn(
+      `Trailer unavailable for movie ${movie.id}:`,
+      error.cause?.code ||
+        error.message
     );
 
     return null;
   }
 };
 
-// Shuffle an array
+/* -------------------- SHUFFLE -------------------- */
+
 const shuffleTrailers = (items) => {
   const shuffled = [...items];
 
-  for (let i = shuffled.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+  for (
+    let i = shuffled.length - 1;
+    i > 0;
+    i--
+  ) {
+    const j = Math.floor(
+      Math.random() * (i + 1)
+    );
 
-    [shuffled[i], shuffled[j]] = [
+    [
+      shuffled[i],
+      shuffled[j],
+    ] = [
       shuffled[j],
       shuffled[i],
     ];
@@ -255,7 +249,8 @@ const shuffleTrailers = (items) => {
   return shuffled;
 };
 
-// Collect trailers in batches
+/* -------------------- COLLECT TRAILERS -------------------- */
+
 const collectTrailers = async (
   movies,
   targetCount
@@ -272,23 +267,36 @@ const collectTrailers = async (
       index + TRAILER_BATCH_SIZE
     );
 
-    const results = await Promise.all(
+    const results = await Promise.allSettled(
       batch.map(getMovieTrailer)
     );
 
-    trailers.push(
-      ...results.filter(Boolean)
-    );
+    for (const result of results) {
+      if (
+        result.status === "fulfilled" &&
+        result.value
+      ) {
+        trailers.push(result.value);
+      }
+    }
 
     if (trailers.length >= targetCount) {
       break;
+    }
+
+    if (
+      index + TRAILER_BATCH_SIZE <
+      movies.length
+    ) {
+      await sleep(250);
     }
   }
 
   return trailers;
 };
 
-// Build fresh trailer collection
+/* -------------------- BUILD TRAILERS -------------------- */
+
 const buildTrailerCollection = async (
   startDate,
   endDate
@@ -298,48 +306,57 @@ const buildTrailerCollection = async (
     ENGLISH_LANGUAGE,
   ];
 
-  const languageResults = await Promise.allSettled(
-    languages.map((language) =>
-      getMoviesByLanguage(
-        language,
-        startDate,
-        endDate
+  const languageResults =
+    await Promise.allSettled(
+      languages.map((language) =>
+        getMoviesByLanguage(
+          language,
+          startDate,
+          endDate
+        )
       )
-    )
-  );
+    );
 
   const indianMovies = new Map();
   const englishMovies = new Map();
 
-  languageResults.forEach((result, index) => {
-    if (result.status !== "fulfilled") {
-      console.error(
-        `Discovery failed for ${languages[index]}:`,
-        result.reason?.message
-      );
-      return;
-    }
+  languageResults.forEach(
+    (result, index) => {
+      if (result.status !== "fulfilled") {
+        console.warn(
+          `Movie discovery failed for ${languages[index]}`
+        );
 
-    for (const movie of result.value) {
-      if (!movie.id) continue;
+        return;
+      }
 
-      if (
-        INDIAN_LANGUAGES.includes(
-          movie.original_language
-        )
-      ) {
-        indianMovies.set(movie.id, movie);
-      } else if (
-        movie.original_language ===
-        ENGLISH_LANGUAGE
-      ) {
-        englishMovies.set(movie.id, movie);
+      for (const movie of result.value) {
+        if (!movie.id) {
+          continue;
+        }
+
+        if (
+          INDIAN_LANGUAGES.includes(
+            movie.original_language
+          )
+        ) {
+          indianMovies.set(
+            movie.id,
+            movie
+          );
+        } else if (
+          movie.original_language ===
+          ENGLISH_LANGUAGE
+        ) {
+          englishMovies.set(
+            movie.id,
+            movie
+          );
+        }
       }
     }
-  });
+  );
 
-  // Shuffle before fetching to avoid always
-  // selecting movies from the same language
   const indianMovieList = shuffleTrailers(
     Array.from(indianMovies.values())
   );
@@ -348,18 +365,16 @@ const buildTrailerCollection = async (
     Array.from(englishMovies.values())
   );
 
-  // Fetch Indian and English trailers separately
-  const [indianResults, englishResults] =
-    await Promise.all([
-      collectTrailers(
-        indianMovieList,
-        INDIAN_TARGET
-      ),
-      collectTrailers(
-        englishMovieList,
-        ENGLISH_TARGET
-      ),
-    ]);
+  // Process Indian and English trailers separately.
+  const indianResults = await collectTrailers(
+    indianMovieList,
+    INDIAN_TARGET
+  );
+
+  const englishResults = await collectTrailers(
+    englishMovieList,
+    ENGLISH_TARGET
+  );
 
   const validIndian = indianResults.filter(
     (trailer) =>
@@ -379,7 +394,6 @@ const buildTrailerCollection = async (
       )
   );
 
-  // Prioritize Indian movies, with English included
   const selected = [
     ...shuffleTrailers(validIndian).slice(
       0,
@@ -397,70 +411,123 @@ const buildTrailerCollection = async (
   );
 };
 
+/* -------------------- GET TRAILERS API -------------------- */
+
 // GET /api/trailers
+
 export const getTrailers = async (req, res) => {
   try {
-    const { startDate, endDate } =
-      getReleaseDateRange();
+    const {
+      startDate,
+      endDate,
+    } = getReleaseDateRange();
 
-    // Use cache when still valid
-    if (
+    const validCachedTrailers =
+      cachedTrailers.filter(
+        (trailer) =>
+          isRecentMovie(
+            trailer,
+            startDate,
+            endDate
+          )
+      );
+
+    const cacheValid =
       Date.now() < cacheExpiresAt &&
-      cachedTrailers.every((trailer) =>
-        isRecentMovie(
-          trailer,
-          startDate,
-          endDate
-        )
-      )
-    ) {
+      validCachedTrailers.length > 0;
+
+    if (cacheValid) {
       return res.json({
         success: true,
-        count: cachedTrailers.length,
+        count: validCachedTrailers.length,
         period: {
           from: startDate,
           to: endDate,
         },
-        trailers: cachedTrailers,
+        trailers: validCachedTrailers,
       });
     }
 
-    // Reuse an ongoing request if several users
-    // open the homepage simultaneously
     if (!pendingRequest) {
-      pendingRequest = buildTrailerCollection(
-        startDate,
-        endDate
-      ).finally(() => {
-        pendingRequest = null;
-      });
+      pendingRequest =
+        buildTrailerCollection(
+          startDate,
+          endDate
+        ).finally(() => {
+          pendingRequest = null;
+        });
     }
 
-    const trailers = await pendingRequest;
+    const freshTrailers =
+      await pendingRequest;
 
-    cachedTrailers = trailers;
-    cacheExpiresAt =
-      Date.now() + CACHE_DURATION;
+    if (freshTrailers.length > 0) {
+      cachedTrailers = freshTrailers;
+
+      cacheExpiresAt =
+        Date.now() + CACHE_DURATION;
+    } else {
+      cacheExpiresAt =
+        Date.now() + EMPTY_CACHE_DURATION;
+    }
+
+    const responseTrailers =
+      freshTrailers.length > 0
+        ? freshTrailers
+        : validCachedTrailers;
 
     return res.json({
       success: true,
-      count: cachedTrailers.length,
+      count: responseTrailers.length,
       period: {
         from: startDate,
         to: endDate,
       },
-      trailers: cachedTrailers,
+      trailers: responseTrailers,
     });
   } catch (error) {
     console.error(
       "Get trailers error:",
-      error
+      error.message
     );
 
-    return res.status(500).json({
+    const {
+      startDate,
+      endDate,
+    } = getReleaseDateRange();
+
+    const fallbackTrailers =
+      cachedTrailers.filter(
+        (trailer) =>
+          isRecentMovie(
+            trailer,
+            startDate,
+            endDate
+          )
+      );
+
+    if (fallbackTrailers.length > 0) {
+      return res.json({
+        success: true,
+        count: fallbackTrailers.length,
+        period: {
+          from: startDate,
+          to: endDate,
+        },
+        trailers: fallbackTrailers,
+      });
+    }
+
+    return res.status(503).json({
       success: false,
       message:
-        "Failed to load movie trailers.",
+        "Movie trailers are temporarily unavailable.",
+      count: 0,
+      period: {
+        from: startDate,
+        to: endDate,
+      },
+      trailers: [],
     });
   }
 };

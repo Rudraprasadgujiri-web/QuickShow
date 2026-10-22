@@ -3,89 +3,26 @@ import mongoose from "mongoose";
 import Movie from "../models/Movie.js";
 import Show from "../models/Show.js";
 import { inngest } from "../inngest/index.js";
+import { tmdbGet } from "../utils/tmdbClient.js";
 
-const TMDB_BASE_URL = "https://api.themoviedb.org/3";
-const REQUEST_TIMEOUT_MS = 15000;
-const MAX_RETRIES = 3;
+/* -------------------- CONSTANTS -------------------- */
 
-const delay = (ms) =>
-  new Promise((resolve) => setTimeout(resolve, ms));
+const CURRENCY = "INR";
 
-/* -------------------- TMDB REQUEST -------------------- */
-
-const tmdbGet = async (path, params = {}) => {
-  const token = process.env.TMDB_API_KEY?.trim();
-
-  if (!token) {
-    throw new Error("TMDB_API_KEY is missing.");
-  }
-
-  const url = new URL(`${TMDB_BASE_URL}${path}`);
-
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null) {
-      url.searchParams.set(key, String(value));
-    }
-  }
-
-  let lastError;
-
-  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        const error = new Error(
-          data.status_message ||
-            `TMDB returned HTTP ${response.status}`
-        );
-
-        error.status = response.status;
-        throw error;
-      }
-
-      return data;
-    } catch (error) {
-      lastError = error;
-
-      const retryable =
-        !error.status ||
-        error.status === 429 ||
-        error.status >= 500;
-
-      console.error("TMDB request failed:", {
-        path,
-        attempt,
-        status: error.status ?? null,
-        causeCode: error.cause?.code,
-        message: error.message,
-      });
-
-      if (!retryable || attempt === MAX_RETRIES) {
-        break;
-      }
-
-      await delay(1000 * attempt);
-    }
-  }
-
-  throw lastError;
+const SEAT_CATEGORY_ROWS = {
+  Economy: ["A", "B"],
+  Regular: ["C", "D"],
+  Premium: ["E", "F", "G", "H"],
+  Recliner: ["I", "J"],
 };
+
+const VALID_FORMATS = ["2D", "3D", "IMAX", "4DX"];
 
 /* -------------------- ERROR HANDLER -------------------- */
 
 const sendError = (res, message, error) => {
   console.error(message, {
     name: error?.name,
-    code: error?.code,
     status: error?.status,
     causeCode: error?.cause?.code,
     details: error?.message,
@@ -118,10 +55,120 @@ const sendError = (res, message, error) => {
   });
 };
 
-/* -------------------- FIND OR CREATE MOVIE -------------------- */
+/* -------------------- SEAT PRICING -------------------- */
 
-// Movie.js uses a String _id.
-// TMDB IDs are converted to strings before saving.
+// Validates a positive INR amount with at most
+// two decimal places.
+const isValidPrice = (value) => {
+  if (
+    value === null ||
+    value === undefined ||
+    value === "" ||
+    typeof value === "boolean"
+  ) {
+    return false;
+  }
+
+  const price = Number(value);
+
+  if (
+    !Number.isFinite(price) ||
+    price < 0.5
+  ) {
+    return false;
+  }
+
+  const paise = price * 100;
+
+  return (
+    Number.isSafeInteger(Math.round(paise)) &&
+    Math.abs(paise - Math.round(paise)) < 0.000001
+  );
+};
+
+// Build category prices using the configured
+// base price when category prices are omitted.
+const buildSeatCategories = (
+  basePrice,
+  providedCategories
+) => {
+  const names = Object.keys(SEAT_CATEGORY_ROWS);
+
+  if (
+    providedCategories === undefined ||
+    providedCategories === null
+  ) {
+    return names.map((name) => ({
+      name,
+      price: Number(basePrice),
+      rows: [...SEAT_CATEGORY_ROWS[name]],
+    }));
+  }
+
+  if (
+    !Array.isArray(providedCategories) ||
+    providedCategories.length !== names.length
+  ) {
+    const error = new Error(
+      "Provide all four seat categories: Economy, Regular, Premium and Recliner."
+    );
+    error.status = 400;
+    throw error;
+  }
+
+  const receivedNames = new Set();
+
+  for (const category of providedCategories) {
+    if (
+      !category ||
+      typeof category.name !== "string" ||
+      !names.includes(category.name) ||
+      receivedNames.has(category.name) ||
+      !isValidPrice(category.price)
+    ) {
+      const error = new Error(
+        "Invalid or duplicate seat category. Each category must have a valid INR price."
+      );
+      error.status = 400;
+      throw error;
+    }
+
+    receivedNames.add(category.name);
+
+    // The layout currently uses fixed rows A-J.
+    // Do not accept different row assignments.
+    if (category.rows !== undefined) {
+      if (
+        !Array.isArray(category.rows) ||
+        category.rows.length !==
+          SEAT_CATEGORY_ROWS[category.name].length ||
+        !SEAT_CATEGORY_ROWS[category.name].every(
+          (row) => category.rows.includes(row)
+        )
+      ) {
+        const error = new Error(
+          `Invalid row assignment for ${category.name}.`
+        );
+        error.status = 400;
+        throw error;
+      }
+    }
+  }
+
+  return names.map((name) => {
+    const category = providedCategories.find(
+      (item) => item.name === name
+    );
+
+    return {
+      name,
+      price: Number(category.price),
+      rows: [...SEAT_CATEGORY_ROWS[name]],
+    };
+  });
+};
+
+/* -------------------- FIND OR CREATE MOVIE -------------------- */
 
 const getOrCreateTmdbMovie = async (tmdbId) => {
   const numericId = Number(tmdbId);
@@ -145,9 +192,7 @@ const getOrCreateTmdbMovie = async (tmdbId) => {
 
   const details = await tmdbGet(
     `/movie/${numericId}`,
-    {
-      language: "en-US",
-    }
+    { language: "en-US" }
   );
 
   movie = await Movie.findOneAndUpdate(
@@ -181,12 +226,7 @@ const getOrCreateTmdbMovie = async (tmdbId) => {
 
 /* -------------------- SEARCH MOVIES -------------------- */
 
-/**
- * GET /api/show/search?query=Dangal&page=1
- *
- * Search movies by title using TMDB.
- * Supports Indian and international movies.
- */
+// GET /api/show/search?query=Dangal&page=1
 
 export const searchMovies = async (req, res) => {
   try {
@@ -199,16 +239,14 @@ export const searchMovies = async (req, res) => {
     if (query.length < 2) {
       return res.status(400).json({
         success: false,
-        message:
-          "Enter at least 2 characters to search.",
+        message: "Enter at least 2 characters to search.",
       });
     }
 
     if (query.length > 100) {
       return res.status(400).json({
         success: false,
-        message:
-          "Search query cannot exceed 100 characters.",
+        message: "Search query cannot exceed 100 characters.",
       });
     }
 
@@ -258,13 +296,14 @@ export const searchMovies = async (req, res) => {
   }
 };
 
-/* -------------------- NOW PLAYING MOVIES -------------------- */
+/* -------------------- NOW PLAYING -------------------- */
 
-/**
- * GET /api/show/now-playing
- */
+// GET /api/show/now-playing
 
-export const getNowPlayingMovies = async (req, res) => {
+export const getNowPlayingMovies = async (
+  req,
+  res
+) => {
   try {
     const allMovies = [];
     const seen = new Set();
@@ -307,25 +346,7 @@ export const getNowPlayingMovies = async (req, res) => {
 
 /* -------------------- ADD SHOW -------------------- */
 
-/**
- * POST /api/show/add
- *
- * Expected payload:
- *
- * {
- *   movieId: "numeric TMDB ID",
- *   showsInput: [
- *     {
- *       date: "YYYY-MM-DD",
- *       time: ["18:00", "21:00"]
- *     }
- *   ],
- *   showPrice: 200,
- *   city: "Mumbai",
- *   theatre: "Theatre A",
- *   language: "Marathi"
- * }
- */
+// POST /api/show/add
 
 export const addShow = async (req, res) => {
   try {
@@ -336,34 +357,52 @@ export const addShow = async (req, res) => {
       city,
       theatre,
       language,
+      format = "2D",
+      seatCategories,
     } = req.body || {};
 
     if (
       !/^\d+$/.test(String(movieId ?? "")) ||
       !Array.isArray(showsInput) ||
       showsInput.length === 0 ||
-      !Number.isFinite(Number(showPrice)) ||
-      Number(showPrice) < 0 ||
+      !isValidPrice(showPrice) ||
       typeof city !== "string" ||
       !city.trim() ||
       typeof theatre !== "string" ||
       !theatre.trim() ||
       typeof language !== "string" ||
-      !language.trim()
+      !language.trim() ||
+      typeof format !== "string" ||
+      !VALID_FORMATS.includes(format.toUpperCase())
     ) {
       return res.status(400).json({
         success: false,
         message:
-          "Provide a valid movieId, showtimes, price, city, theatre, and language.",
+          "Provide a valid movieId, showtimes, INR price, city, theatre, language and format.",
       });
     }
 
-    const movie = await getOrCreateTmdbMovie(
-      movieId
+    // Calculate category prices before inserting shows.
+    // The frontend will eventually send:
+    //
+    // seatCategories: [
+    //   { name: "Economy", price: 150 },
+    //   { name: "Regular", price: 200 },
+    //   { name: "Premium", price: 300 },
+    //   { name: "Recliner", price: 250 }
+    // ]
+    //
+    // Rows are assigned by the backend.
+
+    const validatedCategories = buildSeatCategories(
+      showPrice,
+      seatCategories
     );
 
     const documents = [];
 
+    // Validate all showtimes before creating
+    // the movie or inserting any show.
     for (const item of showsInput) {
       const date =
         item?.date ||
@@ -422,9 +461,11 @@ export const addShow = async (req, res) => {
           });
         }
 
-        // Interpret time using the server's timezone.
+        // Interpret admin-entered dates and times
+        // in Indian Standard Time (Asia/Kolkata).
+        // IST is UTC+05:30.
         const showDateTime = new Date(
-          `${date}T${time}:00`
+          `${date}T${time}:00+05:30`
         );
 
         if (
@@ -439,20 +480,35 @@ export const addShow = async (req, res) => {
         }
 
         documents.push({
-          movie: String(movie._id),
           showDateTime,
           showPrice: Number(showPrice),
+          currency: CURRENCY,
+          seatCategories: validatedCategories.map(
+            (category) => ({
+              name: category.name,
+              price: category.price,
+              rows: [...category.rows],
+            })
+          ),
           city: city.trim(),
           theatre: theatre.trim(),
           language: language.trim(),
+          format: format.toUpperCase(),
           occupiedSeats: {},
           seatLocks: [],
         });
       }
     }
 
+    const movie = await getOrCreateTmdbMovie(
+      movieId
+    );
+
     const created = await Show.insertMany(
-      documents
+      documents.map((document) => ({
+        ...document,
+        movie: String(movie._id),
+      }))
     );
 
     try {
@@ -475,6 +531,7 @@ export const addShow = async (req, res) => {
       success: true,
       message: "Shows added successfully.",
       count: created.length,
+      currency: CURRENCY,
       shows: created,
     });
   } catch (error) {
@@ -486,11 +543,9 @@ export const addShow = async (req, res) => {
   }
 };
 
-/* -------------------- GET ALL UPCOMING SHOWS -------------------- */
+/* -------------------- GET UPCOMING SHOWS -------------------- */
 
-/**
- * GET /api/show/all
- */
+// GET /api/show/all
 
 export const getShows = async (req, res) => {
   try {
@@ -500,9 +555,7 @@ export const getShows = async (req, res) => {
       },
     })
       .populate("movie")
-      .sort({
-        showDateTime: 1,
-      });
+      .sort({ showDateTime: 1 });
 
     const uniqueMovies = new Map();
 
@@ -518,9 +571,7 @@ export const getShows = async (req, res) => {
     return res.json({
       success: true,
       shows,
-      movies: Array.from(
-        uniqueMovies.values()
-      ),
+      movies: Array.from(uniqueMovies.values()),
     });
   } catch (error) {
     return sendError(
@@ -533,19 +584,11 @@ export const getShows = async (req, res) => {
 
 /* -------------------- GET MOVIE DETAILS -------------------- */
 
-/**
- * GET /api/show/:movieId
- *
- * Accepts numeric TMDB movie IDs
- * and existing String movie IDs.
- */
+// GET /api/show/:movieId
 
 export const getShow = async (req, res) => {
   try {
     const id = req.params.movieId;
-
-    console.log("getShow called");
-    console.log("Movie ID received:", id);
 
     if (
       typeof id !== "string" ||
@@ -561,10 +604,8 @@ export const getShow = async (req, res) => {
       });
     }
 
-    // Look for movie in MongoDB
     let movie = await Movie.findById(id);
 
-    // If not found, retrieve it from TMDB
     if (!movie && /^\d+$/.test(id)) {
       movie = await getOrCreateTmdbMovie(id);
     }
@@ -576,15 +617,12 @@ export const getShow = async (req, res) => {
       });
     }
 
-    // Retrieve upcoming showtimes
     const shows = await Show.find({
       movie: String(movie._id),
       showDateTime: {
         $gte: new Date(),
       },
-    }).sort({
-      showDateTime: 1,
-    });
+    }).sort({ showDateTime: 1 });
 
     let trailer = null;
     let cast = [];
@@ -597,52 +635,58 @@ export const getShow = async (req, res) => {
       Number.isSafeInteger(tmdbId) &&
       tmdbId > 0
     ) {
-      try {
-        const [videos, credits] =
-          await Promise.all([
-            tmdbGet(
-              `/movie/${tmdbId}/videos`,
-              {
-                language: "en-US",
-              }
-            ),
-            tmdbGet(
-              `/movie/${tmdbId}/credits`,
-              {
-                language: "en-US",
-              }
-            ),
-          ]);
+      // Trailer and cast requests are independent.
+      // One failure must not discard the other.
+      const [videosResult, creditsResult] =
+        await Promise.allSettled([
+          tmdbGet(`/movie/${tmdbId}/videos`, {
+            language: "en-US",
+          }),
+          tmdbGet(`/movie/${tmdbId}/credits`, {
+            language: "en-US",
+          }),
+        ]);
 
+      if (videosResult.status === "fulfilled") {
         const videosList =
-          videos.results || [];
+          videosResult.value.results || [];
 
         trailer =
           videosList.find(
             (video) =>
               video.site === "YouTube" &&
               video.type === "Trailer" &&
-              video.official
+              video.official &&
+              video.key
           ) ||
           videosList.find(
             (video) =>
               video.site === "YouTube" &&
-              video.type === "Trailer"
+              video.type === "Trailer" &&
+              video.key
           ) ||
           null;
+      } else {
+        console.warn(
+          "Movie trailer lookup unavailable:",
+          videosResult.reason?.cause?.code ||
+            videosResult.reason?.message
+        );
+      }
 
-        cast = (credits.cast || [])
+      if (creditsResult.status === "fulfilled") {
+        cast = (creditsResult.value.cast || [])
           .slice(0, 12)
           .map((person) => ({
             id: person.id,
             name: person.name,
-            profile_path:
-              person.profile_path,
+            profile_path: person.profile_path,
           }));
-      } catch (error) {
+      } else {
         console.warn(
-          "Trailer/cast lookup failed:",
-          error.message
+          "Movie cast lookup unavailable:",
+          creditsResult.reason?.cause?.code ||
+            creditsResult.reason?.message
         );
       }
     }

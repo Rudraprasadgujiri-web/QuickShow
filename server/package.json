@@ -5,7 +5,7 @@
   "main": "server.js",
   "type": "module",
   "scripts": {
-    "server": "nodemon server.js",
+    "server": "nodemon --exec \"node --tls-max-v1.2\" server.js",
     "start": "node server.js"
   },
   "keywords": [],
