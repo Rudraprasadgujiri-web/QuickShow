@@ -1,5 +1,5 @@
 
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { assets } from '../assets/assets'
 import {
@@ -35,10 +35,10 @@ const Navbar = () => {
     } = useAppContext()
 
     const [selectedCountry, setSelectedCountry] = useState(
-        selectedLocation.country
+        selectedLocation?.country || "India"
     )
     const [selectedCity, setSelectedCity] = useState(
-        selectedLocation.city
+        selectedLocation?.city || "Mumbai"
     )
 
     const openLocationSelector = async () => {
@@ -47,7 +47,8 @@ const Navbar = () => {
         setCitySearch('')
         setLocationOpen(true)
 
-        await fetchCities(selectedLocation.country)
+        // The dialog opens immediately; fetching must not block it.
+        void fetchCities(selectedLocation.country)
     }
 
     const handleCountryChange = async (country) => {
@@ -55,7 +56,7 @@ const Navbar = () => {
         setSelectedCity('')
         setCitySearch('')
 
-        await fetchCities(country)
+        void fetchCities(country)
     }
 
     const handleSaveLocation = () => {
@@ -65,13 +66,22 @@ const Navbar = () => {
         setLocationOpen(false)
     }
 
+    useEffect(() => {
+        if (!locationOpen) return;
+        const handleEscape = (event) => {
+            if (event.key === "Escape") setLocationOpen(false);
+        };
+        window.addEventListener("keydown", handleEscape);
+        return () => window.removeEventListener("keydown", handleEscape);
+    }, [locationOpen]);
+
     const closeMenu = () => {
         window.scrollTo(0, 0)
         setIsOpen(false)
     }
 
-    const filteredCities = cities.filter((city) =>
-        city.toLowerCase().includes(citySearch.toLowerCase())
+    const filteredCities = (Array.isArray(cities) ? cities : []).filter((city) =>
+        typeof city === "string" && city.toLowerCase().includes(citySearch.trim().toLowerCase())
     )
 
     return (
@@ -105,8 +115,11 @@ const Navbar = () => {
 
                 <div className="flex items-center gap-4 md:gap-8">
                     <button
+                        type="button"
                         onClick={openLocationSelector}
-                        className="flex items-center gap-2 text-sm hover:text-primary transition"
+                        aria-expanded={locationOpen}
+                        aria-haspopup="dialog"
+                        className="relative z-[60] flex items-center gap-2 text-sm hover:text-primary transition cursor-pointer"
                         aria-label="Choose location"
                     >
                         <MapPin className="w-5 h-5 shrink-0" />
@@ -153,7 +166,7 @@ const Navbar = () => {
 
             {locationOpen && (
                 <div
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
+                    className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 p-4"
                     onClick={() => setLocationOpen(false)}
                 >
                     <div
@@ -243,7 +256,7 @@ const Navbar = () => {
                             id="location-city"
                             value={selectedCity}
                             onChange={(e) => setSelectedCity(e.target.value)}
-                            disabled={loadingCities}
+                            disabled={loadingCities && cities.length === 0}
                             className="mb-4 w-full rounded-lg border border-white/20 bg-[#222] p-3 text-white"
                         >
                             <option value="">
@@ -285,7 +298,7 @@ const Navbar = () => {
                                 disabled={
                                     !selectedCountry ||
                                     !selectedCity ||
-                                    loadingCities
+                                    (loadingCities && cities.length === 0)
                                 }
                                 className="rounded-lg bg-primary px-5 py-2 font-medium hover:bg-primary-dull disabled:cursor-not-allowed disabled:opacity-50"
                             >

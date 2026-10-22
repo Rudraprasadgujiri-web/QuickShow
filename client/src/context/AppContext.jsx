@@ -24,6 +24,30 @@ export const DEFAULT_LOCATION = {
 export const COUNTRIES_API =
     "https://countriesnow.space/api/v0.1";
 
+const FALLBACK_COUNTRIES = ["India", "United States", "United Kingdom", "Canada", "Australia"];
+const FALLBACK_INDIA_CITIES = ["Mumbai", "Pune", "Navi Mumbai", "Thane", "Delhi", "New Delhi", "Bengaluru", "Hyderabad", "Chennai", "Kolkata", "Ahmedabad", "Jaipur", "Surat", "Nagpur", "Nashik", "Lucknow", "Indore", "Chandigarh", "Bhopal", "Patna", "Kochi", "Goa"];
+
+const getCountriesData = async (path, country) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+        const response = await fetch(`${COUNTRIES_API}${path}`, {
+            method: country ? "POST" : "GET",
+            headers: country ? { "Content-Type": "application/json" } : undefined,
+            body: country ? JSON.stringify({ country }) : undefined,
+            signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(`Location service returned ${response.status}`);
+        const data = await response.json();
+        if (data.error || !Array.isArray(data.data)) {
+            throw new Error(data.msg || "Invalid location service response");
+        }
+        return data.data;
+    } finally {
+        clearTimeout(timer);
+    }
+};
+
 const normalizeMovie = (movie) => {
     if (!movie || typeof movie !== "object") return null;
 
@@ -184,28 +208,14 @@ export const AppProvider = ({ children }) => {
     const fetchCountries = useCallback(async () => {
         setLoadingCountries(true);
         setLocationError("");
-
         try {
-            const { data } = await axios.get(
-                `${COUNTRIES_API}/countries/iso`
-            );
-
-            if (data.error) {
-                throw new Error(data.msg || "Could not load countries.");
-            }
-
-            setCountries(
-                (data.data || [])
-                    .map((item) => item.name)
-                    .filter(Boolean)
-                    .sort((a, b) => a.localeCompare(b))
-            );
+            const results = await getCountriesData("/countries/iso");
+            const names = results.map((item) => item?.name).filter(Boolean);
+            setCountries([...new Set([...FALLBACK_COUNTRIES, ...names])].sort((a, b) => a.localeCompare(b)));
         } catch (error) {
-            console.error("Country API error:", error.message);
-
-            setLocationError(
-                "Could not load countries. Please try again."
-            );
+            console.error("Country API error:", error);
+            setCountries(FALLBACK_COUNTRIES);
+            setLocationError("Location service is temporarily unavailable. You can still choose a listed country.");
         } finally {
             setLoadingCountries(false);
         }
@@ -216,33 +226,20 @@ export const AppProvider = ({ children }) => {
             setCities([]);
             return;
         }
-
         setLoadingCities(true);
         setLocationError("");
-
+        // Clear previous country's cities before loading new ones.
+        setCities(country === "India" ? FALLBACK_INDIA_CITIES : []);
         try {
-            const { data } = await axios.post(
-                `${COUNTRIES_API}/countries/cities`,
-                { country }
-            );
-
-            if (data.error) {
-                throw new Error(data.msg || "Could not load cities.");
-            }
-
-            setCities(
-                (data.data || [])
-                    .filter(Boolean)
-                    .sort((a, b) => a.localeCompare(b))
-            );
+            const results = await getCountriesData("/countries/cities", country);
+            const names = results.filter((city) => typeof city === "string" && city.trim());
+            const fallback = country === "India" ? FALLBACK_INDIA_CITIES : [];
+            setCities([...new Set([...fallback, ...names])].sort((a, b) => a.localeCompare(b)));
         } catch (error) {
-            console.error("City API error:", error.message);
-
-            setCities([]);
-
-            setLocationError(
-                "Could not load cities. Please try again."
-            );
+            console.error("City API error:", error);
+            setLocationError(country === "India"
+                ? "Live city list unavailable. You can select one of the common Indian cities."
+                : "Could not load cities for this country. Please try again.");
         } finally {
             setLoadingCities(false);
         }
