@@ -31,7 +31,7 @@ const LANGUAGES = [
   "Other",
 ];
 
-const FORMATS = ["2D", "3D", "IMAX", "4DX"];
+const FORMATS = ["2D", "3D", "IMAX", "4DX", "4K"];
 const SPECIAL_FORMATS = ["Dolby Atmos", "Laser", "4K", "Dolby"];
 
 const CATEGORY_CONFIG = [
@@ -67,6 +67,11 @@ const initialPrices = {
   Premium: "",
   Recliner: "",
 };
+
+const emptyFormatPricing = () => ({
+  basePrice: "",
+  seatPrices: { ...initialPrices },
+});
 
 const formatINR = (amount) =>
   new Intl.NumberFormat("en-IN", {
@@ -107,8 +112,9 @@ const AddShows = () => {
   const [dateTimeSelection, setDateTimeSelection] = useState({});
   const [dateTimeInput, setDateTimeInput] = useState("");
 
-  const [showPrice, setShowPrice] = useState("");
-  const [seatPrices, setSeatPrices] = useState(initialPrices);
+  const [formatPricing, setFormatPricing] = useState(() => ({
+    "2D": emptyFormatPricing(),
+  }));
 
   const [city, setCity] = useState("");
   const [theatre, setTheatre] = useState("");
@@ -121,6 +127,11 @@ const AddShows = () => {
         ? previous.filter((item) => item !== format)
         : [...previous, format]
     );
+    // Keep prices when a format is temporarily deselected.
+    setFormatPricing((previous) => ({
+      ...previous,
+      [format]: previous[format] || emptyFormatPricing(),
+    }));
   };
 
   const toggleSpecialFormat = (feature) => {
@@ -312,46 +323,52 @@ const AddShows = () => {
     );
   };
 
-  // Set a base price and initialize category prices.
-  const handleBasePriceChange = (value) => {
-    setShowPrice(value);
-
-    setSeatPrices((previous) => {
-      const updated = { ...previous };
-
+  // Each screening format has independent base and seat prices.
+  const handleBasePriceChange = (format, value) => {
+    setFormatPricing((previous) => {
+      const current = previous[format] || emptyFormatPricing();
+      const nextSeats = { ...current.seatPrices };
       for (const category of CATEGORY_CONFIG) {
-        if (previous[category.name] === "") {
-          updated[category.name] = value;
+        if (nextSeats[category.name] === "") {
+          nextSeats[category.name] = value;
         }
       }
-
-      return updated;
+      return {
+        ...previous,
+        [format]: { basePrice: value, seatPrices: nextSeats },
+      };
     });
   };
 
-  const handleCategoryPriceChange = (name, value) => {
-    setSeatPrices((previous) => ({
-      ...previous,
-      [name]: value,
-    }));
+  const handleCategoryPriceChange = (format, name, value) => {
+    setFormatPricing((previous) => {
+      const current = previous[format] || emptyFormatPricing();
+      return {
+        ...previous,
+        [format]: {
+          ...current,
+          seatPrices: { ...current.seatPrices, [name]: value },
+        },
+      };
+    });
   };
 
-  const applyBasePriceToAll = () => {
-    if (!validPrice(showPrice)) {
-      toast.error("Enter a valid base ticket price first.");
+  const applyBasePriceToAll = (format) => {
+    const basePrice = formatPricing[format]?.basePrice;
+    if (!validPrice(basePrice)) {
+      toast.error(`Enter a valid ${format} base price first.`);
       return;
     }
-
-    setSeatPrices(
-      Object.fromEntries(
-        CATEGORY_CONFIG.map((category) => [
-          category.name,
-          showPrice,
-        ])
-      )
-    );
-
-    toast.success("Base price applied to all categories.");
+    setFormatPricing((previous) => ({
+      ...previous,
+      [format]: {
+        ...previous[format],
+        seatPrices: Object.fromEntries(
+          CATEGORY_CONFIG.map((category) => [category.name, basePrice])
+        ),
+      },
+    }));
+    toast.success(`${format} base price applied to all categories.`);
   };
 
   // Add a future showtime.
@@ -489,29 +506,20 @@ const AddShows = () => {
       return;
     }
 
-    if (!validPrice(showPrice)) {
-      toast.error("Enter a valid base price in rupees.");
-      return;
-    }
-
-    const invalidCategory = CATEGORY_CONFIG.find(
-      (category) => !validPrice(seatPrices[category.name])
-    );
-
-    if (invalidCategory) {
-      toast.error(
-        `Enter a valid INR price for ${invalidCategory.name}.`
+    for (const selectedFormat of selectedFormats) {
+      const pricing = formatPricing[selectedFormat];
+      if (!pricing || !validPrice(pricing.basePrice)) {
+        toast.error(`Enter a valid base price for ${selectedFormat}.`);
+        return;
+      }
+      const invalidCategory = CATEGORY_CONFIG.find(
+        (category) => !validPrice(pricing.seatPrices[category.name])
       );
-      return;
+      if (invalidCategory) {
+        toast.error(`Enter a valid ${selectedFormat} ${invalidCategory.name} price.`);
+        return;
+      }
     }
-
-    const seatCategories = CATEGORY_CONFIG.map(
-      (category) => ({
-        name: category.name,
-        price: Number(seatPrices[category.name]),
-        rows: [...category.rows],
-      })
-    );
 
     const showsInput = Object.entries(dateTimeSelection)
       .filter(
@@ -575,10 +583,16 @@ const AddShows = () => {
 
       for (const selectedLanguage of finalLanguages) {
         for (const selectedFormat of selectedFormats) {
+          const pricing = formatPricing[selectedFormat];
+          const seatCategories = CATEGORY_CONFIG.map((category) => ({
+            name: category.name,
+            price: Number(pricing.seatPrices[category.name]),
+            rows: [...category.rows],
+          }));
           const payload = {
             movieId: Number(selectedMovie),
             showsInput,
-            showPrice: Number(showPrice),
+            showPrice: Number(pricing.basePrice),
             currency: "INR",
             seatCategories,
             city: city.trim(),
@@ -616,8 +630,7 @@ const AddShows = () => {
 
       setDateTimeSelection({});
       setDateTimeInput("");
-      setShowPrice("");
-      setSeatPrices({ ...initialPrices });
+      setFormatPricing({ "2D": emptyFormatPricing() });
       setSelectedLanguages(["Hindi"]);
       setSelectedFormats(["2D"]);
       setSelectedSpecialFormats([]);
@@ -1044,149 +1057,95 @@ const AddShows = () => {
         </p>
       </div>
 
-      {/* Base ticket price */}
-      <div className="mt-8 max-w-xl">
-        <label
-          htmlFor="show-price"
-          className="mb-2 block text-sm font-semibold"
-        >
-          Base Ticket Price (INR)
-        </label>
-
-        <div className="flex items-center gap-2 rounded-lg border border-gray-700 bg-white/5 px-4 py-3 focus-within:border-primary">
-          <IndianRupee className="h-4 w-4 text-gray-400" />
-
-          <input
-            id="show-price"
-            type="number"
-            min="0.50"
-            step="0.01"
-            value={showPrice}
-            onChange={(event) =>
-              handleBasePriceChange(event.target.value)
-            }
-            placeholder="e.g. 200"
-            className="w-full bg-transparent text-sm outline-none"
-          />
+      {/* Separate prices for every selected screening format */}
+      <div className="mt-8 max-w-4xl space-y-6">
+        <div>
+          <h2 className="flex items-center gap-2 text-lg font-semibold">
+            <Armchair className="h-5 w-5 text-primary" />
+            Screening Format & Seat Category Pricing
+          </h2>
+          <p className="mt-2 text-sm text-gray-400">
+            Each format has its own ticket prices. The prices below apply to
+            every selected language and showtime for that format.
+          </p>
         </div>
 
-        <p className="mt-2 text-xs text-gray-400">
-          Used as the base price and for compatibility
-          with existing ticket pricing.
-        </p>
-      </div>
+        {selectedFormats.map((format) => {
+          const pricing = formatPricing[format] || emptyFormatPricing();
+          return (
+            <div key={format} className="rounded-xl border border-gray-700 bg-white/[0.03] p-4 sm:p-5">
+              <h3 className="mb-4 flex items-center gap-2 text-lg font-semibold text-primary">
+                <MonitorPlay className="h-5 w-5" /> {format} Screening
+              </h3>
 
-      {/* Seat category pricing */}
-      <div className="mt-8 max-w-3xl">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <Armchair className="h-5 w-5 text-primary" />
-              <h2 className="text-lg font-semibold">
-                Seat Category Pricing
-              </h2>
-            </div>
-
-            <p className="mt-1 text-sm text-gray-400">
-              Set different ticket prices based on seat
-              position. All amounts are in rupees.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={applyBasePriceToAll}
-            className="rounded-lg border border-gray-600 px-4 py-2 text-xs font-medium text-gray-200 hover:border-primary"
-          >
-            Apply Base Price to All
-          </button>
-        </div>
-
-        <div className="mt-5 grid gap-4 sm:grid-cols-2">
-          {CATEGORY_CONFIG.map((category) => (
-            <div
-              key={category.name}
-              className={`rounded-xl border ${category.color} bg-white/[0.03] p-4`}
-            >
-              <div className="mb-3 flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="font-semibold">
-                    {category.name}
-                  </h3>
-
-                  <p className="mt-1 text-xs text-gray-400">
-                    {category.description}
-                  </p>
-                </div>
-
-                <span className="rounded-md bg-white/10 px-2 py-1 text-xs text-gray-300">
-                  Rows {category.rows.join(", ")}
-                </span>
-              </div>
-
-              <label
-                htmlFor={`price-${category.name}`}
-                className="mb-2 block text-xs text-gray-300"
-              >
-                Price per seat (₹)
+              <label htmlFor={`base-price-${format}`} className="mb-2 block text-sm font-medium">
+                {format} Base Ticket Price (₹)
               </label>
-
-              <div className="flex items-center gap-2 rounded-lg border border-gray-700 bg-black/20 px-3 py-2 focus-within:border-primary">
-                <span className="text-gray-400">₹</span>
-
+              <div className="flex max-w-sm items-center gap-2 rounded-lg border border-gray-700 bg-black/20 px-3 py-2 focus-within:border-primary">
+                <IndianRupee className="h-4 w-4 text-gray-400" />
                 <input
-                  id={`price-${category.name}`}
+                  id={`base-price-${format}`}
                   type="number"
                   min="0.50"
                   step="0.01"
-                  value={seatPrices[category.name]}
-                  onChange={(event) =>
-                    handleCategoryPriceChange(
-                      category.name,
-                      event.target.value
-                    )
-                  }
-                  placeholder="Enter price"
+                  value={pricing.basePrice}
+                  onChange={(event) => handleBasePriceChange(format, event.target.value)}
+                  placeholder="e.g. 200"
                   className="w-full bg-transparent text-sm outline-none"
                 />
               </div>
-            </div>
-          ))}
-        </div>
-
-        {/* Category price summary */}
-        <div className="mt-5 rounded-xl border border-gray-700 bg-white/[0.03] p-4">
-          <h3 className="font-semibold">
-            Ticket Pricing Summary
-          </h3>
-
-          <div className="mt-4 space-y-3">
-            {CATEGORY_CONFIG.map((category) => (
-              <div
-                key={category.name}
-                className="flex items-center justify-between gap-3 text-sm"
+              <button
+                type="button"
+                onClick={() => applyBasePriceToAll(format)}
+                className="mt-3 rounded-lg border border-gray-600 px-4 py-2 text-xs font-medium text-gray-200 hover:border-primary"
               >
-                <span className="text-gray-300">
-                  {category.name} — Rows{" "}
-                  {category.rows.join(", ")}
-                </span>
+                Apply {format} Base Price to All Seats
+              </button>
 
-                <span className="font-semibold">
-                  {validPrice(seatPrices[category.name])
-                    ? formatINR(seatPrices[category.name])
-                    : "Not set"}
-                </span>
+              <div className="mt-5 grid gap-4 sm:grid-cols-2">
+                {CATEGORY_CONFIG.map((category) => (
+                  <div key={category.name} className={`rounded-xl border ${category.color} bg-black/20 p-4`}>
+                    <div className="mb-3 flex items-start justify-between gap-2">
+                      <div>
+                        <h4 className="font-semibold">{category.name}</h4>
+                        <p className="mt-1 text-xs text-gray-400">{category.description}</p>
+                      </div>
+                      <span className="rounded-md bg-white/10 px-2 py-1 text-xs text-gray-300">
+                        Rows {category.rows.join(", ")}
+                      </span>
+                    </div>
+                    <label htmlFor={`price-${format}-${category.name}`} className="mb-2 block text-xs text-gray-300">
+                      {format} {category.name} price (₹)
+                    </label>
+                    <input
+                      id={`price-${format}-${category.name}`}
+                      type="number"
+                      min="0.50"
+                      step="0.01"
+                      value={pricing.seatPrices[category.name]}
+                      onChange={(event) => handleCategoryPriceChange(format, category.name, event.target.value)}
+                      placeholder="Enter price"
+                      className="w-full rounded-lg border border-gray-700 bg-white/5 px-3 py-2 text-sm outline-none focus:border-primary"
+                    />
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-
-          <p className="mt-4 text-xs text-gray-400">
-            The booking total is calculated using the
-            actual prices of the seats selected by the
-            customer. A category name does not guarantee
-            a particular seat type at every theatre.
-          </p>
-        </div>
+              <div className="mt-5 rounded-lg border border-gray-700 bg-black/20 p-4">
+                <p className="mb-3 text-sm font-semibold">{format} Pricing Summary</p>
+                {CATEGORY_CONFIG.map((category) => (
+                  <div key={category.name} className="flex justify-between gap-2 py-1 text-sm">
+                    <span className="text-gray-300">{category.name}</span>
+                    <span>
+                      {validPrice(pricing.seatPrices[category.name])
+                        ? formatINR(pricing.seatPrices[category.name])
+                        : "Not set"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </div>
 
       {/* Date and time */}
@@ -1280,6 +1239,9 @@ const AddShows = () => {
 
           <p>
             Currency: <strong>INR (₹)</strong>
+          </p>
+          <p>
+            Pricing: <strong>Separate prices for each screening format</strong>
           </p>
 
           <p>
