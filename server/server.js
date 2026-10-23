@@ -15,7 +15,7 @@ import showRouter from "./routes/showRoutes.js";
 import bookingRouter from "./routes/bookingRoutes.js";
 import adminRouter from "./routes/adminRoutes.js";
 import userRouter from "./routes/userRoutes.js";
-
+import recommendationRouter from "./routes/recommendationRoutes.js";
 import { stripeWebhooks } from "./controllers/stripeWebhooks.js";
 
 const app = express();
@@ -128,6 +128,13 @@ app.use(
   showRouter
 );
 
+// Personalized movie recommendations
+// Public access for guests, optional Clerk authentication
+app.use(
+  "/api/recommendations",
+  ensureDB,
+  recommendationRouter
+);
 // Seat booking and payments
 app.use(
   "/api/booking",
