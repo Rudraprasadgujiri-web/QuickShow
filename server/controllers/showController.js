@@ -1,3 +1,4 @@
+
 import mongoose from "mongoose";
 import Movie from "../models/Movie.js";
 import Show, { SPECIAL_FORMATS } from "../models/Show.js";
@@ -8,14 +9,14 @@ import { tmdbGet } from "../utils/tmdbClient.js";
 
 const CURRENCY = "INR";
 
+const VALID_FORMATS = ["2D", "3D", "IMAX", "4DX", "4K"];
+
 const SEAT_CATEGORY_ROWS = {
   Economy: ["A", "B"],
   Regular: ["C", "D"],
   Premium: ["E", "F", "G", "H"],
   Recliner: ["I", "J"],
 };
-
-const VALID_FORMATS = ["2D", "3D", "IMAX", "4DX"];
 
 /* -------------------- ERROR HANDLER -------------------- */
 
@@ -56,8 +57,7 @@ const sendError = (res, message, error) => {
 
 /* -------------------- SEAT PRICING -------------------- */
 
-// Validates a positive INR amount with at most
-// two decimal places.
+// Validate INR amounts with at most two decimal places.
 const isValidPrice = (value) => {
   if (
     value === null ||
@@ -70,10 +70,7 @@ const isValidPrice = (value) => {
 
   const price = Number(value);
 
-  if (
-    !Number.isFinite(price) ||
-    price < 0.5
-  ) {
+  if (!Number.isFinite(price) || price < 0.5) {
     return false;
   }
 
@@ -85,14 +82,14 @@ const isValidPrice = (value) => {
   );
 };
 
-// Build category prices using the configured
-// base price when category prices are omitted.
+// Create or validate the four seat categories.
 const buildSeatCategories = (
   basePrice,
   providedCategories
 ) => {
   const names = Object.keys(SEAT_CATEGORY_ROWS);
 
+  // Support older clients that only send a base price.
   if (
     providedCategories === undefined ||
     providedCategories === null
@@ -109,7 +106,7 @@ const buildSeatCategories = (
     providedCategories.length !== names.length
   ) {
     const error = new Error(
-      "Provide all four seat categories: Economy, Regular, Premium and Recliner."
+      "Provide Economy, Regular, Premium and Recliner prices."
     );
     error.status = 400;
     throw error;
@@ -126,7 +123,7 @@ const buildSeatCategories = (
       !isValidPrice(category.price)
     ) {
       const error = new Error(
-        "Invalid or duplicate seat category. Each category must have a valid INR price."
+        "Invalid or duplicate seat category or INR price."
       );
       error.status = 400;
       throw error;
@@ -134,15 +131,16 @@ const buildSeatCategories = (
 
     receivedNames.add(category.name);
 
-    // The layout currently uses fixed rows A-J.
-    // Do not accept different row assignments.
+    // Enforce the existing seat layout.
     if (category.rows !== undefined) {
+      const expectedRows =
+        SEAT_CATEGORY_ROWS[category.name];
+
       if (
         !Array.isArray(category.rows) ||
-        category.rows.length !==
-          SEAT_CATEGORY_ROWS[category.name].length ||
-        !SEAT_CATEGORY_ROWS[category.name].every(
-          (row) => category.rows.includes(row)
+        category.rows.length !== expectedRows.length ||
+        !expectedRows.every((row) =>
+          category.rows.includes(row)
         )
       ) {
         const error = new Error(
@@ -238,14 +236,16 @@ export const searchMovies = async (req, res) => {
     if (query.length < 2) {
       return res.status(400).json({
         success: false,
-        message: "Enter at least 2 characters to search.",
+        message:
+          "Enter at least 2 characters to search.",
       });
     }
 
     if (query.length > 100) {
       return res.status(400).json({
         success: false,
-        message: "Search query cannot exceed 100 characters.",
+        message:
+          "Search query cannot exceed 100 characters.",
       });
     }
 
@@ -295,7 +295,7 @@ export const searchMovies = async (req, res) => {
   }
 };
 
-/* -------------------- NOW PLAYING -------------------- */
+/* -------------------- NOW PLAYING MOVIES -------------------- */
 
 // GET /api/show/now-playing
 
@@ -359,12 +359,16 @@ export const addShow = async (req, res) => {
       format = "2D",
       specialFormats = [],
       seatCategories,
+      currency = CURRENCY,
     } = req.body || {};
 
+    // Validate show information.
     if (
       !/^\d+$/.test(String(movieId ?? "")) ||
       !Array.isArray(showsInput) ||
       showsInput.length === 0 ||
+      showsInput.length > 100 ||
+      currency !== CURRENCY ||
       !isValidPrice(showPrice) ||
       typeof city !== "string" ||
       !city.trim() ||
@@ -382,8 +386,7 @@ export const addShow = async (req, res) => {
       });
     }
 
-    // Special presentation features are optional for older clients.
-    // Validate them before creating any movie or show documents.
+    // Validate optional presentation features.
     if (
       !Array.isArray(specialFormats) ||
       specialFormats.some(
@@ -391,36 +394,26 @@ export const addShow = async (req, res) => {
           typeof feature !== "string" ||
           !SPECIAL_FORMATS.includes(feature)
       ) ||
-      new Set(specialFormats).size !== specialFormats.length
+      new Set(specialFormats).size !==
+        specialFormats.length
     ) {
       return res.status(400).json({
         success: false,
         message:
-          "Invalid special formats. Select unique values from Dolby Atmos, Laser, 4K and Dolby.",
+          "Invalid special formats. Use Dolby Atmos, Laser, 4K or Dolby.",
       });
     }
 
-    // Calculate category prices before inserting shows.
-    // The frontend will eventually send:
-    //
-    // seatCategories: [
-    //   { name: "Economy", price: 150 },
-    //   { name: "Regular", price: 200 },
-    //   { name: "Premium", price: 300 },
-    //   { name: "Recliner", price: 250 }
-    // ]
-    //
-    // Rows are assigned by the backend.
-
+    // Validate prices for this particular format.
     const validatedCategories = buildSeatCategories(
       showPrice,
       seatCategories
     );
 
     const documents = [];
+    const uniqueShowtimes = new Set();
 
-    // Validate all showtimes before creating
-    // the movie or inserting any show.
+    // Validate dates before writing to MongoDB.
     for (const item of showsInput) {
       const date =
         item?.date ||
@@ -479,9 +472,7 @@ export const addShow = async (req, res) => {
           });
         }
 
-        // Interpret admin-entered dates and times
-        // in Indian Standard Time (Asia/Kolkata).
-        // IST is UTC+05:30.
+        // Interpret the admin's date and time in IST.
         const showDateTime = new Date(
           `${date}T${time}:00+05:30`
         );
@@ -497,10 +488,33 @@ export const addShow = async (req, res) => {
           });
         }
 
+        // Reject repeated showtimes in the same request.
+        const timestamp = showDateTime.getTime();
+
+        if (uniqueShowtimes.has(timestamp)) {
+          return res.status(400).json({
+            success: false,
+            message:
+              `Duplicate showtime: ${date} ${time}`,
+          });
+        }
+
+        uniqueShowtimes.add(timestamp);
+
+        if (documents.length >= 100) {
+          return res.status(400).json({
+            success: false,
+            message:
+              "You can add at most 100 showtimes per request.",
+          });
+        }
+
+        // Every show has its own format and prices.
         documents.push({
           showDateTime,
           showPrice: Number(showPrice),
           currency: CURRENCY,
+
           seatCategories: validatedCategories.map(
             (category) => ({
               name: category.name,
@@ -508,21 +522,25 @@ export const addShow = async (req, res) => {
               rows: [...category.rows],
             })
           ),
+
           city: city.trim(),
           theatre: theatre.trim(),
           language: language.trim(),
           format: format.toUpperCase(),
           specialFormats: [...specialFormats],
+
           occupiedSeats: {},
           seatLocks: [],
         });
       }
     }
 
+    // Save movie metadata if not already stored.
     const movie = await getOrCreateTmdbMovie(
       movieId
     );
 
+    // Save the screenings to MongoDB.
     const created = await Show.insertMany(
       documents.map((document) => ({
         ...document,
@@ -530,6 +548,7 @@ export const addShow = async (req, res) => {
       }))
     );
 
+    // Notify Inngest without failing the saved shows.
     try {
       await inngest.send({
         name: "app/show.added",
@@ -654,8 +673,7 @@ export const getShow = async (req, res) => {
       Number.isSafeInteger(tmdbId) &&
       tmdbId > 0
     ) {
-      // Trailer and cast requests are independent.
-      // One failure must not discard the other.
+      // Fetch trailer and cast independently.
       const [videosResult, creditsResult] =
         await Promise.allSettled([
           tmdbGet(`/movie/${tmdbId}/videos`, {
