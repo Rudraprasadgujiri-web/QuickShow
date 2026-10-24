@@ -16,15 +16,17 @@ import bookingRouter from "./routes/bookingRoutes.js";
 import adminRouter from "./routes/adminRoutes.js";
 import userRouter from "./routes/userRoutes.js";
 import recommendationRouter from "./routes/recommendationRoutes.js";
+import ticketRouter from "./routes/ticketRoutes.js";
+
 import { stripeWebhooks } from "./controllers/stripeWebhooks.js";
 
 const app = express();
 
 const port = process.env.PORT || 3000;
 
-// ==========================================
-// 1. ALLOWED FRONTEND ORIGINS
-// ==========================================
+/* ==========================================
+   ALLOWED FRONTEND ORIGINS
+========================================== */
 
 const allowedOrigins = [
   "http://localhost:5173",
@@ -34,9 +36,9 @@ const allowedOrigins = [
   "https://quick-show-76uynif6h-rudra-d07b.vercel.app",
 ];
 
-// ==========================================
-// 2. CORS CONFIGURATION
-// ==========================================
+/* ==========================================
+   CORS CONFIGURATION
+========================================== */
 
 app.use(
   cors({
@@ -49,15 +51,28 @@ app.use(
         new Error("Origin not allowed by CORS")
       );
     },
+
     credentials: true,
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
+
+    methods: [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE",
+      "OPTIONS",
+    ],
+
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+    ],
   })
 );
 
-// ==========================================
-// 3. HEALTH CHECK
-// ==========================================
+/* ==========================================
+   HEALTH CHECK
+========================================== */
 
 app.get("/api/health", (req, res) => {
   return res.status(200).json({
@@ -66,9 +81,9 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// ==========================================
-// 4. DATABASE CONNECTION MIDDLEWARE
-// ==========================================
+/* ==========================================
+   DATABASE CONNECTION MIDDLEWARE
+========================================== */
 
 const ensureDB = async (req, res, next) => {
   try {
@@ -89,12 +104,12 @@ const ensureDB = async (req, res, next) => {
   }
 };
 
-// ==========================================
-// 5. STRIPE WEBHOOK
-// ==========================================
+/* ==========================================
+   STRIPE WEBHOOK
+========================================== */
 
-// Keep Stripe webhook before express.json()
-// so the webhook signature can be verified.
+// Stripe requires the raw request body.
+// Keep this BEFORE express.json().
 
 app.post(
   "/api/stripe/webhook",
@@ -105,36 +120,54 @@ app.post(
   stripeWebhooks
 );
 
-// ==========================================
-// 6. CLERK AUTHENTICATION
-// ==========================================
+/* ==========================================
+   CLERK AUTHENTICATION
+========================================== */
 
 app.use(clerkMiddleware());
 
-// ==========================================
-// 7. JSON BODY PARSER
-// ==========================================
+/* ==========================================
+   JSON BODY PARSER
+========================================== */
 
 app.use(express.json());
 
-// ==========================================
-// 8. API ROUTES
-// ==========================================
+/* ==========================================
+   API ROUTES
+========================================== */
 
-// Movie discovery, details and shows
+// Movie discovery routes that use TMDB only.
+// These do not need a MongoDB connection.
+app.get(
+  "/api/show/search",
+  showRouter
+);
+
+app.get(
+  "/api/show/now-playing",
+  showRouter
+);
+
+app.get(
+  "/api/show/upcoming",
+  showRouter
+);
+
+// Movie details, admin show creation,
+// and scheduled shows require MongoDB.
 app.use(
   "/api/show",
   ensureDB,
   showRouter
 );
 
-// Personalized movie recommendations
-// Public access for guests, optional Clerk authentication
+// Personalized recommendations
 app.use(
   "/api/recommendations",
   ensureDB,
   recommendationRouter
 );
+
 // Seat booking and payments
 app.use(
   "/api/booking",
@@ -142,15 +175,21 @@ app.use(
   bookingRouter
 );
 
-// Admin dashboard, movie management,
-// permanent deletion and QR ticket scanning
+// Admin dashboard and movie management
 app.use(
   "/api/admin",
   ensureDB,
   adminRouter
 );
 
-// Customer profile, favorites and bookings
+// QR ticket verification and check-in
+app.use(
+  "/api/ticket",
+  ensureDB,
+  ticketRouter
+);
+
+// Customer profile and bookings
 app.use(
   "/api/user",
   ensureDB,
@@ -163,9 +202,9 @@ app.use(
   trailerRouter
 );
 
-// ==========================================
-// 9. ROOT ROUTE
-// ==========================================
+/* ==========================================
+   ROOT ROUTE
+========================================== */
 
 app.get("/", (req, res) => {
   return res.status(200).send(
@@ -173,26 +212,21 @@ app.get("/", (req, res) => {
   );
 });
 
-// ==========================================
-// 10. API 404 HANDLER
-// ==========================================
-
-// This helps identify requests that do not
-// match any registered backend route.
+/* ==========================================
+   API 404 HANDLER
+========================================== */
 
 app.use("/api", (req, res) => {
   return res.status(404).json({
     success: false,
-    message: `API route not found: ${req.method} ${req.originalUrl}`,
+    message:
+      `API route not found: ${req.method} ${req.originalUrl}`,
   });
 });
 
-// ==========================================
-// 11. START LOCAL DEVELOPMENT SERVER
-// ==========================================
-
-// Vercel imports this Express app directly.
-// Start app.listen() only in local development.
+/* ==========================================
+   START LOCAL DEVELOPMENT SERVER
+========================================== */
 
 if (!process.env.VERCEL) {
   connectDB()
@@ -207,7 +241,23 @@ if (!process.env.VERCEL) {
         );
 
         console.log(
+          `Upcoming movies: http://localhost:${port}/api/show/upcoming`
+        );
+
+        console.log(
+          `Now playing: http://localhost:${port}/api/show/now-playing`
+        );
+
+        console.log(
           "Admin permanent delete route: DELETE /api/admin/movies/:movieId/permanent"
+        );
+
+        console.log(
+          "Ticket verify route: POST /api/ticket/verify"
+        );
+
+        console.log(
+          "Ticket check-in route: POST /api/ticket/check-in"
         );
       });
     })
