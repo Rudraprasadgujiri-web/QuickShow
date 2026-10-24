@@ -8,12 +8,16 @@ import React, {
 
 import toast from "react-hot-toast";
 import { QRCodeSVG } from "qrcode.react";
+
 import Loading from "../components/Loading";
 import BlurCircle from "../components/BlurCircle";
 import timeFormat from "../lib/timeFormat";
 import { dateFormat } from "../lib/dateFormat";
 import { useAppContext } from "../context/AppContext";
 
+const CUTOFF_MS = 2 * 60 * 60 * 1000;
+
+// Format prices in Indian rupees
 const formatINR = (amount) => {
   const value = Number(amount);
 
@@ -38,18 +42,32 @@ const MyBookings = () => {
   } = useAppContext();
 
   const [bookings, setBookings] = useState([]);
-  const [selectedTicketId, setSelectedTicketId] = useState(null);
+  const [selectedTicketId, setSelectedTicketId] =
+    useState(null);
+
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+
   const [payingBookingId, setPayingBookingId] =
     useState(null);
+
+  const [cancellingBookingId, setCancellingBookingId] =
+    useState(null);
+
+  const [confirmCancellationId, setConfirmCancellationId] =
+    useState(null);
+
+  const [now, setNow] = useState(Date.now());
 
   const mountedRef = useRef(true);
   const fetchingRef = useRef(false);
   const previousPaidRef = useRef(new Set());
   const hasLoadedRef = useRef(false);
 
-  // Fetch the latest payment status from the backend.
+  // ==========================================
+  // FETCH CUSTOMER BOOKINGS
+  // ==========================================
+
   const getMyBookings = useCallback(
     async ({ silent = false } = {}) => {
       if (!user) {
@@ -58,14 +76,10 @@ const MyBookings = () => {
           setIsLoading(false);
           setIsRefreshing(false);
         }
-
         return;
       }
 
-      // Prevent overlapping requests.
-      if (fetchingRef.current) {
-        return;
-      }
+      if (fetchingRef.current) return;
 
       fetchingRef.current = true;
 
@@ -88,7 +102,6 @@ const MyBookings = () => {
             params: {
               _refresh: Date.now(),
             },
-            // Do not use an old cached response.
             headers: {
               Authorization: `Bearer ${token}`,
             },
@@ -105,9 +118,7 @@ const MyBookings = () => {
           ? data.bookings
           : [];
 
-        if (!mountedRef.current) {
-          return;
-        }
+        if (!mountedRef.current) return;
 
         const paidIds = new Set(
           latestBookings
@@ -115,8 +126,6 @@ const MyBookings = () => {
             .map((booking) => String(booking._id))
         );
 
-        // Notify only when a previously unpaid booking
-        // changes to paid after the initial load.
         if (hasLoadedRef.current) {
           const newlyPaid = latestBookings.filter(
             (booking) =>
@@ -164,7 +173,10 @@ const MyBookings = () => {
     [axios, getToken, user]
   );
 
-  // Initial loading.
+  // ==========================================
+  // INITIAL LOAD
+  // ==========================================
+
   useEffect(() => {
     mountedRef.current = true;
     hasLoadedRef.current = false;
@@ -183,13 +195,16 @@ const MyBookings = () => {
     };
   }, [user, getMyBookings]);
 
-  // Automatically refresh while this page is open.
-  // This helps detect Stripe webhook updates without
-  // requiring a manual browser refresh.
+  // ==========================================
+  // AUTOMATIC REFRESH EVERY 3 SECONDS
+  // ==========================================
+
   useEffect(() => {
     if (!user) return;
 
     const refreshInterval = window.setInterval(() => {
+      setNow(Date.now());
+
       if (document.visibilityState === "visible") {
         getMyBookings({ silent: true });
       }
@@ -200,37 +215,33 @@ const MyBookings = () => {
     };
   }, [user, getMyBookings]);
 
-  // Refresh immediately when the user returns
-  // to the browser tab after Stripe checkout.
+  // Refresh when customer returns to the tab
   useEffect(() => {
     if (!user) return;
 
-    const handleVisibilityChange = () => {
+    const refresh = () => {
       if (document.visibilityState === "visible") {
+        setNow(Date.now());
         getMyBookings({ silent: true });
       }
     };
 
-    const handleFocus = () => {
-      getMyBookings({ silent: true });
-    };
-
-    window.addEventListener("focus", handleFocus);
-    document.addEventListener(
-      "visibilitychange",
-      handleVisibilityChange
-    );
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
 
     return () => {
-      window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("focus", refresh);
       document.removeEventListener(
         "visibilitychange",
-        handleVisibilityChange
+        refresh
       );
     };
   }, [user, getMyBookings]);
 
-  // Create a new checkout session for an unpaid booking.
+  // ==========================================
+  // RETRY PAYMENT
+  // ==========================================
+
   const handlePayNow = async (bookingId) => {
     if (payingBookingId) return;
 
@@ -275,15 +286,12 @@ const MyBookings = () => {
         error.response?.data || error.message
       );
 
-      const message =
+      toast.error(
         error.response?.data?.message ||
-        error.message ||
-        "Unable to start checkout. Please try again.";
+          error.message ||
+          "Unable to start checkout."
+      );
 
-      toast.error(message);
-
-      // The backend may report that payment
-      // has already been completed.
       if (error.response?.status === 409) {
         await getMyBookings();
       }
@@ -294,21 +302,123 @@ const MyBookings = () => {
     }
   };
 
-  const selectedTicket = bookings.find(
-    (booking) => String(booking._id) === selectedTicketId
+  // ==========================================
+  // CANCEL TICKET AND REQUEST STRIPE REFUND
+  // ==========================================
+
+  const handleCancelTicket = async (bookingId) => {
+    if (cancellingBookingId) return;
+
+    setCancellingBookingId(bookingId);
+
+    try {
+      const token = await getToken();
+
+      if (!token) {
+        throw new Error(
+          "Please sign in again to continue."
+        );
+      }
+
+      const { data } = await axios.post(
+        `/api/booking/cancel/${bookingId}`,
+        {},
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      if (!data?.success) {
+        throw new Error(
+          data?.message ||
+            "Cancellation could not be completed."
+        );
+      }
+
+      setSelectedTicketId(null);
+      setConfirmCancellationId(null);
+
+      if (data.refundStatus === "succeeded") {
+        toast.success(
+          "Ticket cancelled. Full refund confirmed."
+        );
+      } else {
+        toast.success(
+          data.message ||
+            "Refund request is processing."
+        );
+      }
+
+      await getMyBookings({ silent: true });
+    } catch (error) {
+      console.error(
+        "Cancel Ticket error:",
+        error.response?.data || error.message
+      );
+
+      toast.error(
+        error.response?.data?.message ||
+          error.message ||
+          "Cancellation failed. Please check your booking status."
+      );
+
+      await getMyBookings({ silent: true });
+    } finally {
+      if (mountedRef.current) {
+        setCancellingBookingId(null);
+      }
+    }
+  };
+
+  // ==========================================
+  // SELECTED BOOKING AND QR TICKET
+  // ==========================================
+
+  const cancellationBooking = bookings.find(
+    (booking) =>
+      String(booking._id) === confirmCancellationId
   );
-  const ticketAvailable = selectedTicket?.isPaid === true &&
+
+  const selectedTicket = bookings.find(
+    (booking) =>
+      String(booking._id) === selectedTicketId
+  );
+
+  const ticketAvailable =
+    selectedTicket?.isPaid === true &&
+    (selectedTicket?.cancellationStatus || "active") ===
+      "active" &&
     typeof selectedTicket?.ticketToken === "string" &&
     selectedTicket.ticketToken.length > 0;
 
+  // Close popup with Escape
   useEffect(() => {
-    if (!selectedTicketId) return;
+    if (!selectedTicketId && !confirmCancellationId) {
+      return;
+    }
+
     const onKeyDown = (event) => {
-      if (event.key === "Escape") setSelectedTicketId(null);
+      if (event.key === "Escape") {
+        setSelectedTicketId(null);
+
+        if (!cancellingBookingId) {
+          setConfirmCancellationId(null);
+        }
+      }
     };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedTicketId]);
+
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [
+    selectedTicketId,
+    confirmCancellationId,
+    cancellingBookingId,
+  ]);
 
   if (isLoading) {
     return <Loading />;
@@ -323,6 +433,8 @@ const MyBookings = () => {
       </div>
 
       <div className="relative z-10">
+        {/* PAGE HEADER */}
+
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-lg font-semibold">
             My Bookings
@@ -354,10 +466,21 @@ const MyBookings = () => {
           bookings.map((item) => {
             const bookingId = String(item._id);
 
+            const isPaid = item.isPaid === true;
+
             const isPaying =
               payingBookingId === bookingId;
 
-            const isPaid = item.isPaid === true;
+            const cancellationStatus =
+              item.cancellationStatus || "active";
+
+            const isActive =
+              cancellationStatus === "active";
+
+            const refundNeedsReview =
+              ["failed", "canceled", "requires_action"].includes(
+                item.refundStatus
+              );
 
             const showDate = item.show?.showDateTime
               ? new Date(item.show.showDateTime)
@@ -367,21 +490,35 @@ const MyBookings = () => {
               showDate &&
               !Number.isNaN(showDate.getTime());
 
+            const showTime = hasValidShowDate
+              ? showDate.getTime()
+              : 0;
+
             const isExpired =
               hasValidShowDate &&
-              showDate.getTime() <= Date.now();
+              showTime <= now;
 
             const canPay =
               !isPaid &&
-              !isExpired &&
-              hasValidShowDate;
+              isActive &&
+              hasValidShowDate &&
+              !isExpired;
+
+            // Cancel only before the 2-hour cutoff.
+            const canCancel =
+              isPaid &&
+              isActive &&
+              !item.isCheckedIn &&
+              hasValidShowDate &&
+              now < showTime - CUTOFF_MS;
 
             return (
               <div
                 key={bookingId}
                 className="mt-4 flex max-w-3xl flex-col justify-between rounded-lg border border-primary/20 bg-primary/8 p-2 md:flex-row"
               >
-                {/* Movie information */}
+                {/* MOVIE DETAILS */}
+
                 <div className="flex flex-col md:flex-row">
                   <img
                     src={
@@ -440,14 +577,26 @@ const MyBookings = () => {
                   </div>
                 </div>
 
-                {/* Booking information */}
+                {/* BOOKING INFORMATION */}
+
                 <div className="flex flex-col justify-between p-4 md:items-end md:text-right">
                   <div className="flex flex-wrap items-center gap-4">
                     <p className="mb-3 text-2xl font-semibold">
                       {formatINR(item.amount)}
                     </p>
 
-                    {isPaid ? (
+                    {cancellationStatus === "cancelled" ? (
+                      <span className="mb-3 rounded-full border border-gray-500/30 bg-gray-500/10 px-3 py-1.5 text-sm font-semibold text-gray-300">
+                        Cancelled & Refunded
+                      </span>
+                    ) : cancellationStatus ===
+                      "refund_pending" ? (
+                      <span className="mb-3 rounded-full border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm font-semibold text-amber-300">
+                        {refundNeedsReview
+                          ? "Refund Requires Review"
+                          : "Refund Processing"}
+                      </span>
+                    ) : isPaid ? (
                       <span className="mb-3 inline-flex items-center gap-2 rounded-full border border-green-500/30 bg-green-500/10 px-3 py-1.5 text-sm font-semibold text-green-400">
                         <span className="h-2 w-2 rounded-full bg-green-400" />
                         Paid
@@ -494,28 +643,98 @@ const MyBookings = () => {
                       Payment Status:{" "}
                       <span
                         className={
-                          isPaid
+                          isPaid && isActive
                             ? "font-semibold text-green-400"
                             : "text-yellow-400"
                         }
                       >
-                        {isPaid
+                        {cancellationStatus === "cancelled"
+                          ? "Refunded"
+                          : cancellationStatus ===
+                              "refund_pending"
+                          ? refundNeedsReview
+                            ? "Refund requires review"
+                            : "Refund processing"
+                          : isPaid
                           ? "Confirmed"
                           : "Awaiting confirmation"}
                       </span>
                     </p>
-                    {isPaid && item.ticketToken && (
+
+                    {/* QR TICKET BUTTON */}
+
+                    {isPaid &&
+                      isActive &&
+                      item.ticketToken && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedTicketId(bookingId)
+                          }
+                          className="mt-3 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:opacity-90"
+                        >
+                          View QR Ticket
+                        </button>
+                      )}
+
+                    {isPaid &&
+                      isActive &&
+                      !item.ticketToken && (
+                        <p className="mt-2 text-xs text-amber-300">
+                          Ticket is being prepared. Try
+                          Refresh Status.
+                        </p>
+                      )}
+
+                    {/* CANCEL TICKET BUTTON */}
+
+                    {canCancel && (
                       <button
                         type="button"
-                        onClick={() => setSelectedTicketId(bookingId)}
-                        className="mt-3 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:opacity-90"
+                        onClick={() =>
+                          setConfirmCancellationId(
+                            bookingId
+                          )
+                        }
+                        disabled={Boolean(
+                          cancellingBookingId
+                        )}
+                        className="mt-3 block rounded-lg border border-red-400/60 px-4 py-2 text-sm font-semibold text-red-300 transition hover:bg-red-500/10 disabled:opacity-50"
                       >
-                        View QR Ticket
+                        Cancel Ticket
                       </button>
                     )}
-                    {isPaid && !item.ticketToken && (
+
+                    {isPaid &&
+                      isActive &&
+                      !canCancel &&
+                      !item.isCheckedIn &&
+                      hasValidShowDate && (
+                        <p className="mt-2 text-xs text-gray-400">
+                          Cancellation closes 2 hours
+                          before showtime.
+                        </p>
+                      )}
+
+                    {/* REFUND STATUS */}
+
+                    {cancellationStatus ===
+                      "refund_pending" && (
                       <p className="mt-2 text-xs text-amber-300">
-                        Ticket is being prepared. Try Refresh Status.
+                        {refundNeedsReview
+                          ? "Your refund needs support review. Do not submit another payment."
+                          : "Your refund is being processed. Refresh to check the status."}
+                      </p>
+                    )}
+
+                    {cancellationStatus ===
+                      "cancelled" && (
+                      <p className="mt-2 text-xs text-gray-300">
+                        Refund:{" "}
+                        {formatINR(
+                          item.refundAmount ||
+                            item.amount
+                        )}
                       </p>
                     )}
                   </div>
@@ -526,12 +745,108 @@ const MyBookings = () => {
         )}
       </div>
 
+      {/* ====================================
+          CANCELLATION CONFIRMATION POPUP
+         ==================================== */}
+
+      {cancellationBooking && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 p-4"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (
+              event.target === event.currentTarget &&
+              !cancellingBookingId
+            ) {
+              setConfirmCancellationId(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cancel-ticket-title"
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 text-white shadow-2xl"
+          >
+            <h2
+              id="cancel-ticket-title"
+              className="text-xl font-bold"
+            >
+              Cancel this ticket?
+            </h2>
+
+            <p className="mt-3 text-sm text-gray-300">
+              {cancellationBooking.show?.movie?.title ||
+                "Movie"}
+              {" — "}
+              Seats:{" "}
+              {cancellationBooking.bookedSeats?.join(
+                ", "
+              ) || "N/A"}
+            </p>
+
+            <p className="mt-2 text-sm text-gray-300">
+              A full refund of{" "}
+              {formatINR(cancellationBooking.amount)}{" "}
+              will be requested through Stripe.
+              Refund processing time depends on the
+              payment method.
+            </p>
+
+            <p className="mt-2 text-xs text-amber-300">
+              Cancellations are accepted only more
+              than 2 hours before showtime.
+            </p>
+
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  setConfirmCancellationId(null)
+                }
+                disabled={Boolean(
+                  cancellingBookingId
+                )}
+                className="rounded-lg border border-white/20 px-4 py-2 text-sm disabled:opacity-50"
+              >
+                Keep Ticket
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleCancelTicket(
+                    String(cancellationBooking._id)
+                  )
+                }
+                disabled={Boolean(
+                  cancellingBookingId
+                )}
+                className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-500 disabled:opacity-50"
+              >
+                {cancellingBookingId
+                  ? "Processing..."
+                  : "Confirm Cancellation"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================
+          QR E-TICKET POPUP
+         ==================================== */}
+
       {ticketAvailable && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
           role="presentation"
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSelectedTicketId(null);
+            if (
+              event.target === event.currentTarget
+            ) {
+              setSelectedTicketId(null);
+            }
           }}
         >
           <div
@@ -542,30 +857,60 @@ const MyBookings = () => {
           >
             <div className="mb-4 flex items-start justify-between gap-3">
               <div>
-                <p className="text-xs font-bold uppercase tracking-widest text-pink-400">Quick Show</p>
-                <h2 className="text-xl font-bold">Your E-Ticket</h2>
+                <p className="text-xs font-bold uppercase tracking-widest text-pink-400">
+                  Quick Show
+                </p>
+
+                <h2 className="text-xl font-bold">
+                  Your E-Ticket
+                </h2>
               </div>
+
               <button
                 type="button"
-                onClick={() => setSelectedTicketId(null)}
+                onClick={() =>
+                  setSelectedTicketId(null)
+                }
                 aria-label="Close ticket"
                 className="rounded-lg border border-white/20 px-3 py-1 hover:bg-white/10"
               >
                 ✕
               </button>
             </div>
-            <p className="text-lg font-semibold">{selectedTicket.show?.movie?.title || "Movie"}</p>
-            <p className="mt-1 text-sm text-gray-300">
-              {[selectedTicket.show?.theatre, selectedTicket.show?.city].filter(Boolean).join(", ")}
+
+            <p className="text-lg font-semibold">
+              {selectedTicket.show?.movie?.title ||
+                "Movie"}
             </p>
+
+            <p className="mt-1 text-sm text-gray-300">
+              {[
+                selectedTicket.show?.theatre,
+                selectedTicket.show?.city,
+              ]
+                .filter(Boolean)
+                .join(", ")}
+            </p>
+
             <p className="mt-1 text-sm text-gray-300">
               {selectedTicket.show?.showDateTime
-                ? dateFormat(selectedTicket.show.showDateTime)
+                ? dateFormat(
+                    selectedTicket.show.showDateTime
+                  )
                 : "Show date unavailable"}
             </p>
+
             <p className="mt-1 text-sm text-gray-300">
-              {[selectedTicket.show?.language, selectedTicket.show?.format].filter(Boolean).join(" • ")}
+              {[
+                selectedTicket.show?.language,
+                selectedTicket.show?.format,
+              ]
+                .filter(Boolean)
+                .join(" • ")}
             </p>
+
+            {/* QR CODE */}
+
             <div className="my-5 flex justify-center">
               <div className="rounded-xl bg-white p-4">
                 <QRCodeSVG
@@ -577,15 +922,31 @@ const MyBookings = () => {
                 />
               </div>
             </div>
+
             <div className="flex justify-between gap-4 text-sm">
-              <span>Seats: <strong>{selectedTicket.bookedSeats?.join(", ") || "N/A"}</strong></span>
-              <span>{formatINR(selectedTicket.amount)}</span>
+              <span>
+                Seats:{" "}
+                <strong>
+                  {selectedTicket.bookedSeats?.join(
+                    ", "
+                  ) || "N/A"}
+                </strong>
+              </span>
+
+              <span>
+                {formatINR(selectedTicket.amount)}
+              </span>
             </div>
+
             <p className="mt-3 text-center text-sm font-medium text-green-400">
-              {selectedTicket.isCheckedIn ? "Already checked in" : "Paid • Confirmed"}
+              {selectedTicket.isCheckedIn
+                ? "Already checked in"
+                : "Paid • Confirmed"}
             </p>
+
             <p className="mt-2 text-center text-xs text-gray-400">
-              Show this QR code to authorized theatre staff. Keep your ticket private.
+              Show this QR code to authorized theatre
+              staff. Keep your ticket private.
             </p>
           </div>
         </div>

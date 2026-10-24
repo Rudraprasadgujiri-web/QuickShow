@@ -1,315 +1,761 @@
 
-import React, { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { assets } from '../assets/assets'
+import React, { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { assets } from "../assets/assets";
+
 import {
-    MenuIcon,
-    SearchIcon,
-    TicketPlus,
-    XIcon,
-    MapPin,
-    ChevronDown
-} from 'lucide-react'
-import { useClerk, UserButton, useUser } from '@clerk/clerk-react'
-import { useAppContext } from '../context/AppContext'
+  MenuIcon,
+  SearchIcon,
+  TicketPlus,
+  XIcon,
+  MapPin,
+  ChevronDown,
+  LayoutDashboard,
+} from "lucide-react";
+
+import {
+  useAuth,
+  useClerk,
+  UserButton,
+  useUser,
+} from "@clerk/clerk-react";
+
+import { useAppContext } from "../context/AppContext";
 
 const Navbar = () => {
-    const [isOpen, setIsOpen] = useState(false)
-    const [locationOpen, setLocationOpen] = useState(false)
-    const [citySearch, setCitySearch] = useState('')
+  const [isOpen, setIsOpen] = useState(false);
+  const [locationOpen, setLocationOpen] = useState(false);
+  const [citySearch, setCitySearch] = useState("");
+  const [isAdmin, setIsAdmin] = useState(false);
 
-    const { user } = useUser()
-    const { openSignIn } = useClerk()
-    const navigate = useNavigate()
+  const { user, isLoaded: userLoaded } = useUser();
+  const { getToken } = useAuth();
+  const { openSignIn } = useClerk();
+  const navigate = useNavigate();
 
-    const {
-        favoriteMovies,
-        selectedLocation,
-        updateLocation,
-        countries,
-        cities,
-        loadingCountries,
-        loadingCities,
-        locationError,
-        fetchCities
-    } = useAppContext()
+  const {
+    selectedLocation,
+    updateLocation,
+    countries,
+    cities,
+    loadingCountries,
+    loadingCities,
+    locationError,
+    fetchCities,
+  } = useAppContext();
 
-    const [selectedCountry, setSelectedCountry] = useState(
-        selectedLocation?.country || "India"
-    )
-    const [selectedCity, setSelectedCity] = useState(
-        selectedLocation?.city || "Mumbai"
-    )
+  const baseUrl = (
+    import.meta.env.VITE_BASE_URL || ""
+  ).replace(/\/$/, "");
 
-    const openLocationSelector = async () => {
-        setSelectedCountry(selectedLocation.country)
-        setSelectedCity(selectedLocation.city)
-        setCitySearch('')
-        setLocationOpen(true)
+  const [selectedCountry, setSelectedCountry] = useState(
+    selectedLocation?.country || "India"
+  );
 
-        // The dialog opens immediately; fetching must not block it.
-        void fetchCities(selectedLocation.country)
+  const [selectedCity, setSelectedCity] = useState(
+    selectedLocation?.city || "Mumbai"
+  );
+
+  // ==========================================
+  // CHECK WHETHER USER IS ADMIN
+  // ==========================================
+
+  useEffect(() => {
+    let active = true;
+
+    const checkAdmin = async () => {
+      setIsAdmin(false);
+
+      if (!userLoaded || !user?.id || !baseUrl) {
+        return;
+      }
+
+      try {
+        const token = await getToken();
+
+        if (!token) return;
+
+        const response = await fetch(
+          `${baseUrl}/api/admin/is-admin`,
+          {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          }
+        );
+
+        if (!response.ok) return;
+
+        const data = await response.json();
+
+        if (active) {
+          setIsAdmin(
+            data.isAdmin === true ||
+              data.isAdmin === "admin"
+          );
+        }
+      } catch (error) {
+        console.error(
+          "Unable to check admin access:",
+          error
+        );
+      }
+    };
+
+    void checkAdmin();
+
+    return () => {
+      active = false;
+    };
+  }, [userLoaded, user?.id, getToken, baseUrl]);
+
+  // ==========================================
+  // LOCATION SELECTOR
+  // ==========================================
+
+  const openLocationSelector = async () => {
+    const country =
+      selectedLocation?.country || "India";
+
+    setSelectedCountry(country);
+    setSelectedCity(
+      selectedLocation?.city || "Mumbai"
+    );
+    setCitySearch("");
+    setLocationOpen(true);
+
+    void fetchCities(country);
+  };
+
+  const handleCountryChange = async (country) => {
+    setSelectedCountry(country);
+    setSelectedCity("");
+    setCitySearch("");
+
+    void fetchCities(country);
+  };
+
+  const handleSaveLocation = () => {
+    if (!selectedCountry || !selectedCity) return;
+
+    updateLocation(selectedCity, selectedCountry);
+    setLocationOpen(false);
+  };
+
+  useEffect(() => {
+    if (!locationOpen) return;
+
+    const handleEscape = (event) => {
+      if (event.key === "Escape") {
+        setLocationOpen(false);
+      }
+    };
+
+    window.addEventListener(
+      "keydown",
+      handleEscape
+    );
+
+    return () =>
+      window.removeEventListener(
+        "keydown",
+        handleEscape
+      );
+  }, [locationOpen]);
+
+  // ==========================================
+  // NAVIGATION HELPERS
+  // ==========================================
+
+  const closeMenu = () => {
+    window.scrollTo(0, 0);
+    setIsOpen(false);
+  };
+
+  const openProtectedPage = (path) => {
+    closeMenu();
+
+    if (!user) {
+      openSignIn();
+      return;
     }
 
-    const handleCountryChange = async (country) => {
-        setSelectedCountry(country)
-        setSelectedCity('')
-        setCitySearch('')
+    navigate(path);
+  };
 
-        void fetchCities(country)
-    }
+  const filteredCities = (
+    Array.isArray(cities) ? cities : []
+  ).filter(
+    (city) =>
+      typeof city === "string" &&
+      city
+        .toLowerCase()
+        .includes(
+          citySearch.trim().toLowerCase()
+        )
+  );
 
-    const handleSaveLocation = () => {
-        if (!selectedCountry || !selectedCity) return
+  const navLinkClass =
+    "text-white/90 hover:text-primary transition-colors duration-200 whitespace-nowrap";
 
-        updateLocation(selectedCity, selectedCountry)
-        setLocationOpen(false)
-    }
+  return (
+    <>
+      {/* ======================================
+          MAIN NAVBAR
+      ====================================== */}
 
-    useEffect(() => {
-        if (!locationOpen) return;
-        const handleEscape = (event) => {
-            if (event.key === "Escape") setLocationOpen(false);
-        };
-        window.addEventListener("keydown", handleEscape);
-        return () => window.removeEventListener("keydown", handleEscape);
-    }, [locationOpen]);
+      <div
+        className="
+          fixed top-0 left-0 z-50
+          w-full
+          flex items-center justify-between
+          px-4 sm:px-6 md:px-10 lg:px-16 xl:px-24
+          py-5
+          gap-3
+        "
+      >
+        {/* ======================================
+            QUICK SHOW LOGO
+        ====================================== */}
 
-    const closeMenu = () => {
-        window.scrollTo(0, 0)
-        setIsOpen(false)
-    }
+        <Link
+          to="/"
+          className="shrink-0 max-md:flex-1"
+          onClick={closeMenu}
+        >
+          <img
+            src={assets.logo}
+            alt="QuickShow"
+            className="w-28 sm:w-32 lg:w-36 h-auto"
+          />
+        </Link>
 
-    const filteredCities = (Array.isArray(cities) ? cities : []).filter((city) =>
-        typeof city === "string" && city.toLowerCase().includes(citySearch.trim().toLowerCase())
-    )
+        {/* ======================================
+            CENTER NAVIGATION
+        ====================================== */}
 
-    return (
-        <>
-            <div className="fixed top-0 left-0 z-50 w-full flex items-center justify-between px-6 md:px-16 lg:px-36 py-5">
-                <Link to="/" className="max-md:flex-1" onClick={closeMenu}>
-                    <img
-                        src={assets.logo}
-                        alt="QuickShow"
-                        className="w-36 h-auto"
-                    />
-                </Link>
+        <div
+          className={`
+            max-md:absolute
+            max-md:top-0
+            max-md:left-0
+            max-md:font-medium
+            max-md:text-lg
+            z-50
 
-                <div className={`max-md:absolute max-md:top-0 max-md:left-0 max-md:font-medium max-md:text-lg z-50 flex flex-col md:flex-row items-center max-md:justify-center gap-8 min-md:px-8 py-3 max-md:h-screen min-md:rounded-full backdrop-blur bg-black/70 md:bg-white/10 md:border border-gray-300/20 overflow-hidden transition-[width] duration-300 ${isOpen ? 'max-md:w-full' : 'max-md:w-0'}`}>
-                    <XIcon
-                        className="md:hidden absolute top-6 right-6 w-6 h-6 cursor-pointer"
-                        onClick={() => setIsOpen(false)}
-                    />
+            flex flex-col md:flex-row
+            items-center
+            max-md:justify-center
 
-                    <Link onClick={closeMenu} to="/">Home</Link>
-                    <Link onClick={closeMenu} to="/movies">Movies</Link>
-                    <Link onClick={closeMenu} to="/">Theaters</Link>
-                    <Link onClick={closeMenu} to="/">Releases</Link>
+            gap-6 lg:gap-7
 
-                    {favoriteMovies.length > 0 && (
-                        <Link onClick={closeMenu} to="/favorite">
-                            Favorites
-                        </Link>
-                    )}
-                </div>
+            md:px-5 lg:px-7
+            py-3
 
-                <div className="flex items-center gap-4 md:gap-8">
-                    <button
-                        type="button"
-                        onClick={openLocationSelector}
-                        aria-expanded={locationOpen}
-                        aria-haspopup="dialog"
-                        className="relative z-[60] flex items-center gap-2 text-sm hover:text-primary transition cursor-pointer"
-                        aria-label="Choose location"
-                    >
-                        <MapPin className="w-5 h-5 shrink-0" />
+            max-md:h-screen
+            md:rounded-full
 
-                        <span className="hidden sm:block text-left">
-                            <span className="block font-medium">
-                                {selectedLocation.city}
-                            </span>
-                            <span className="block text-xs text-gray-400">
-                                {selectedLocation.country}
-                            </span>
-                        </span>
+            backdrop-blur
+            bg-black/70
+            md:bg-white/10
+            md:border
+            border-gray-300/20
 
-                        <ChevronDown className="w-4 h-4" />
-                    </button>
+            overflow-hidden
+            transition-[width]
+            duration-300
 
-                    <SearchIcon className="max-md:hidden w-6 h-6 cursor-pointer" />
+            ${
+              isOpen
+                ? "max-md:w-full"
+                : "max-md:w-0"
+            }
+          `}
+        >
+          {/* MOBILE CLOSE BUTTON */}
 
-                    {!user ? (
-                        <button
-                            onClick={openSignIn}
-                            className="px-4 py-1 sm:px-7 sm:py-2 bg-primary hover:bg-primary-dull transition rounded-full font-medium cursor-pointer"
-                        >
-                            Login
-                        </button>
-                    ) : (
-                        <UserButton>
-                            <UserButton.MenuItems>
-                                <UserButton.Action
-                                    label="My Bookings"
-                                    labelIcon={<TicketPlus width={15} />}
-                                    onClick={() => navigate('/my-bookings')}
-                                />
-                            </UserButton.MenuItems>
-                        </UserButton>
-                    )}
-                </div>
+          <button
+            type="button"
+            className="
+              md:hidden
+              absolute top-6 right-6
+              text-white
+            "
+            onClick={() => setIsOpen(false)}
+            aria-label="Close navigation"
+          >
+            <XIcon className="w-6 h-6" />
+          </button>
 
-                <MenuIcon
-                    className="max-md:ml-4 md:hidden w-8 h-8 cursor-pointer"
-                    onClick={() => setIsOpen(!isOpen)}
+          {/* HOME */}
+
+          <Link
+            onClick={closeMenu}
+            to="/"
+            className={navLinkClass}
+          >
+            Home
+          </Link>
+
+          {/* MOVIES */}
+
+          <Link
+            onClick={closeMenu}
+            to="/movies"
+            className={navLinkClass}
+          >
+            Movies
+          </Link>
+
+          {/* FAVORITES */}
+
+          <button
+            type="button"
+            onClick={() =>
+              openProtectedPage("/favorite")
+            }
+            className={`${navLinkClass} cursor-pointer`}
+          >
+            Favorites
+          </button>
+
+          {/* MY BOOKINGS */}
+
+          <button
+            type="button"
+            onClick={() =>
+              openProtectedPage("/my-bookings")
+            }
+            className={`${navLinkClass} cursor-pointer`}
+          >
+            My Bookings
+          </button>
+
+          {/* ADMIN DASHBOARD - MOBILE ONLY */}
+
+          {user && isAdmin && (
+            <Link
+              to="/admin"
+              onClick={closeMenu}
+              className="
+                md:hidden
+                flex items-center justify-center
+                gap-2
+                px-5 py-2.5
+                rounded-full
+                bg-primary
+                hover:bg-primary-dull
+                text-white
+                text-sm
+                font-medium
+                transition
+              "
+            >
+              <LayoutDashboard className="w-4 h-4" />
+              Admin Dashboard
+            </Link>
+          )}
+        </div>
+
+        {/* ======================================
+            RIGHT CORNER CONTROLS
+        ====================================== */}
+
+        <div
+          className="
+            flex items-center
+            gap-3 lg:gap-5
+            shrink-0
+          "
+        >
+          {/* LOCATION */}
+
+          <button
+            type="button"
+            onClick={openLocationSelector}
+            aria-expanded={locationOpen}
+            aria-haspopup="dialog"
+            className="
+              relative z-[60]
+              flex items-center gap-2
+              text-sm
+              hover:text-primary
+              transition
+              cursor-pointer
+            "
+            aria-label="Choose location"
+          >
+            <MapPin className="w-5 h-5 shrink-0" />
+
+            <span className="hidden sm:block text-left">
+              <span className="block font-medium">
+                {selectedLocation?.city || "Mumbai"}
+              </span>
+
+              <span className="block text-xs text-gray-400">
+                {selectedLocation?.country || "India"}
+              </span>
+            </span>
+
+            <ChevronDown className="w-4 h-4" />
+          </button>
+
+          {/* SEARCH */}
+
+          <SearchIcon
+            className="
+              max-md:hidden
+              w-5 h-5
+              cursor-pointer
+            "
+          />
+
+          {/* ======================================
+              ADMIN BUTTON - RIGHT CORNER
+          ====================================== */}
+
+          {user && isAdmin && (
+            <Link
+              to="/admin"
+              onClick={closeMenu}
+              className="
+                hidden md:flex
+                items-center justify-center
+                gap-2
+
+                px-4 py-2
+                rounded-full
+
+                bg-primary
+                hover:bg-primary-dull
+
+                text-white
+                text-sm
+                font-medium
+                whitespace-nowrap
+
+                shadow-md
+                shadow-primary/20
+
+                transition-all
+                duration-200
+              "
+              title="Open Admin Dashboard"
+            >
+              <LayoutDashboard className="w-4 h-4" />
+
+              <span className="hidden xl:inline">
+                Admin Dashboard
+              </span>
+
+              <span className="xl:hidden">
+                Admin
+              </span>
+            </Link>
+          )}
+
+          {/* LOGIN OR PROFILE */}
+
+          {!user ? (
+            <button
+              type="button"
+              onClick={() => openSignIn()}
+              className="
+                px-4 py-1
+                sm:px-7 sm:py-2
+
+                bg-primary
+                hover:bg-primary-dull
+
+                transition
+                rounded-full
+                font-medium
+                cursor-pointer
+              "
+            >
+              Login
+            </button>
+          ) : (
+            <UserButton>
+              <UserButton.MenuItems>
+                <UserButton.Action
+                  label="My Bookings"
+                  labelIcon={
+                    <TicketPlus width={15} />
+                  }
+                  onClick={() =>
+                    navigate("/my-bookings")
+                  }
                 />
+              </UserButton.MenuItems>
+            </UserButton>
+          )}
+        </div>
+
+        {/* ======================================
+            MOBILE MENU BUTTON
+        ====================================== */}
+
+        <button
+          type="button"
+          className="
+            max-md:ml-2
+            md:hidden
+            cursor-pointer
+            shrink-0
+          "
+          onClick={() =>
+            setIsOpen((previous) => !previous)
+          }
+          aria-label="Toggle navigation"
+          aria-expanded={isOpen}
+        >
+          <MenuIcon className="w-7 h-7" />
+        </button>
+      </div>
+
+      {/* ======================================
+          LOCATION SELECTOR MODAL
+      ====================================== */}
+
+      {locationOpen && (
+        <div
+          className="
+            fixed inset-0
+            z-[9999]
+            flex items-center justify-center
+            bg-black/70
+            p-4
+          "
+          onClick={() => setLocationOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="location-title"
+            className="
+              w-full max-w-md
+              rounded-xl
+              border border-white/15
+              bg-[#151515]
+              p-6
+              text-white
+              shadow-xl
+            "
+            onClick={(event) =>
+              event.stopPropagation()
+            }
+          >
+            {/* MODAL HEADER */}
+
+            <div className="mb-5 flex items-center justify-between">
+              <h2
+                id="location-title"
+                className="text-xl font-semibold"
+              >
+                Choose your location
+              </h2>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setLocationOpen(false)
+                }
+                aria-label="Close location selector"
+                className="rounded p-1 hover:bg-white/10"
+              >
+                <XIcon className="h-5 w-5" />
+              </button>
             </div>
 
-            {locationOpen && (
-                <div
-                    className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/70 p-4"
-                    onClick={() => setLocationOpen(false)}
+            {/* COUNTRY */}
+
+            <label
+              htmlFor="location-country"
+              className="mb-2 block text-sm text-gray-300"
+            >
+              Country
+            </label>
+
+            <select
+              id="location-country"
+              value={selectedCountry}
+              onChange={(event) =>
+                handleCountryChange(
+                  event.target.value
+                )
+              }
+              disabled={loadingCountries}
+              className="
+                mb-2 w-full
+                rounded-lg
+                border border-white/20
+                bg-[#222]
+                p-3
+                text-white
+              "
+            >
+              {!countries.includes(
+                selectedCountry
+              ) &&
+                selectedCountry && (
+                  <option value={selectedCountry}>
+                    {selectedCountry}
+                  </option>
+                )}
+
+              {countries.map((country) => (
+                <option
+                  key={country}
+                  value={country}
                 >
-                    <div
-                        role="dialog"
-                        aria-modal="true"
-                        aria-labelledby="location-title"
-                        className="w-full max-w-md rounded-xl border border-white/15 bg-[#151515] p-6 text-white shadow-xl"
-                        onClick={(event) => event.stopPropagation()}
-                    >
-                        <div className="mb-5 flex items-center justify-between">
-                            <h2
-                                id="location-title"
-                                className="text-xl font-semibold"
-                            >
-                                Choose your location
-                            </h2>
+                  {country}
+                </option>
+              ))}
+            </select>
 
-                            <button
-                                onClick={() => setLocationOpen(false)}
-                                aria-label="Close location selector"
-                                className="rounded p-1 hover:bg-white/10"
-                            >
-                                <XIcon className="h-5 w-5" />
-                            </button>
-                        </div>
-
-                        <label
-                            htmlFor="location-country"
-                            className="mb-2 block text-sm text-gray-300"
-                        >
-                            Country
-                        </label>
-
-                        <select
-                            id="location-country"
-                            value={selectedCountry}
-                            onChange={(e) =>
-                                handleCountryChange(e.target.value)
-                            }
-                            disabled={loadingCountries}
-                            className="mb-2 w-full rounded-lg border border-white/20 bg-[#222] p-3 text-white"
-                        >
-                            {!countries.includes(selectedCountry) &&
-                                selectedCountry && (
-                                    <option value={selectedCountry}>
-                                        {selectedCountry}
-                                    </option>
-                                )}
-
-                            {countries.map((country) => (
-                                <option key={country} value={country}>
-                                    {country}
-                                </option>
-                            ))}
-                        </select>
-
-                        {loadingCountries && (
-                            <p className="mb-3 text-sm text-gray-400">
-                                Loading countries...
-                            </p>
-                        )}
-
-                        <label
-                            htmlFor="location-city-search"
-                            className="mb-2 block text-sm text-gray-300"
-                        >
-                            Search city
-                        </label>
-
-                        <input
-                            id="location-city-search"
-                            type="text"
-                            value={citySearch}
-                            onChange={(e) => setCitySearch(e.target.value)}
-                            placeholder="Type a city name..."
-                            className="mb-3 w-full rounded-lg border border-white/20 bg-[#222] p-3 text-white"
-                        />
-
-                        <label
-                            htmlFor="location-city"
-                            className="mb-2 block text-sm text-gray-300"
-                        >
-                            City
-                        </label>
-
-                        <select
-                            id="location-city"
-                            value={selectedCity}
-                            onChange={(e) => setSelectedCity(e.target.value)}
-                            disabled={loadingCities && cities.length === 0}
-                            className="mb-4 w-full rounded-lg border border-white/20 bg-[#222] p-3 text-white"
-                        >
-                            <option value="">
-                                {loadingCities
-                                    ? 'Loading cities...'
-                                    : 'Select a city'}
-                            </option>
-
-                            {selectedCity &&
-                                !cities.includes(selectedCity) && (
-                                    <option value={selectedCity}>
-                                        {selectedCity}
-                                    </option>
-                                )}
-
-                            {filteredCities.map((city) => (
-                                <option key={city} value={city}>
-                                    {city}
-                                </option>
-                            ))}
-                        </select>
-
-                        {locationError && (
-                            <p className="mb-4 text-sm text-red-400">
-                                {locationError}
-                            </p>
-                        )}
-
-                        <div className="flex justify-end gap-3">
-                            <button
-                                onClick={() => setLocationOpen(false)}
-                                className="rounded-lg border border-white/20 px-4 py-2 hover:bg-white/10"
-                            >
-                                Cancel
-                            </button>
-
-                            <button
-                                onClick={handleSaveLocation}
-                                disabled={
-                                    !selectedCountry ||
-                                    !selectedCity ||
-                                    (loadingCities && cities.length === 0)
-                                }
-                                className="rounded-lg bg-primary px-5 py-2 font-medium hover:bg-primary-dull disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                Save location
-                            </button>
-                        </div>
-                    </div>
-                </div>
+            {loadingCountries && (
+              <p className="mb-3 text-sm text-gray-400">
+                Loading countries...
+              </p>
             )}
-        </>
-    )
-}
 
-export default Navbar
+            {/* CITY SEARCH */}
+
+            <label
+              htmlFor="location-city-search"
+              className="mb-2 block text-sm text-gray-300"
+            >
+              Search city
+            </label>
+
+            <input
+              id="location-city-search"
+              type="text"
+              value={citySearch}
+              onChange={(event) =>
+                setCitySearch(
+                  event.target.value
+                )
+              }
+              placeholder="Type a city name..."
+              className="
+                mb-3 w-full
+                rounded-lg
+                border border-white/20
+                bg-[#222]
+                p-3
+                text-white
+              "
+            />
+
+            {/* CITY */}
+
+            <label
+              htmlFor="location-city"
+              className="mb-2 block text-sm text-gray-300"
+            >
+              City
+            </label>
+
+            <select
+              id="location-city"
+              value={selectedCity}
+              onChange={(event) =>
+                setSelectedCity(
+                  event.target.value
+                )
+              }
+              disabled={
+                loadingCities &&
+                cities.length === 0
+              }
+              className="
+                mb-4 w-full
+                rounded-lg
+                border border-white/20
+                bg-[#222]
+                p-3
+                text-white
+              "
+            >
+              <option value="">
+                {loadingCities
+                  ? "Loading cities..."
+                  : "Select a city"}
+              </option>
+
+              {selectedCity &&
+                !cities.includes(selectedCity) && (
+                  <option value={selectedCity}>
+                    {selectedCity}
+                  </option>
+                )}
+
+              {filteredCities.map((city) => (
+                <option
+                  key={city}
+                  value={city}
+                >
+                  {city}
+                </option>
+              ))}
+            </select>
+
+            {/* LOCATION ERROR */}
+
+            {locationError && (
+              <p className="mb-4 text-sm text-red-400">
+                {locationError}
+              </p>
+            )}
+
+            {/* MODAL BUTTONS */}
+
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  setLocationOpen(false)
+                }
+                className="
+                  rounded-lg
+                  border border-white/20
+                  px-4 py-2
+                  hover:bg-white/10
+                "
+              >
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSaveLocation}
+                disabled={
+                  !selectedCountry ||
+                  !selectedCity ||
+                  (loadingCities &&
+                    cities.length === 0)
+                }
+                className="
+                  rounded-lg
+                  bg-primary
+                  px-5 py-2
+                  font-medium
+                  hover:bg-primary-dull
+                  disabled:cursor-not-allowed
+                  disabled:opacity-50
+                "
+              >
+                Save location
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+export default Navbar;
