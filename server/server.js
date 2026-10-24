@@ -10,23 +10,20 @@ import { clerkMiddleware } from "@clerk/express";
 
 import connectDB from "./configs/db.js";
 
+import ticketRouter from "./routes/ticketRoutes.js";
 import trailerRouter from "./routes/trailerRoutes.js";
 import showRouter from "./routes/showRoutes.js";
 import bookingRouter from "./routes/bookingRoutes.js";
 import adminRouter from "./routes/adminRoutes.js";
 import userRouter from "./routes/userRoutes.js";
 import recommendationRouter from "./routes/recommendationRoutes.js";
-import ticketRouter from "./routes/ticketRoutes.js";
 
 import { stripeWebhooks } from "./controllers/stripeWebhooks.js";
 
 const app = express();
-
 const port = process.env.PORT || 3000;
 
-/* ==========================================
-   ALLOWED FRONTEND ORIGINS
-========================================== */
+/* ==================== CORS ==================== */
 
 const allowedOrigins = [
   "http://localhost:5173",
@@ -35,10 +32,6 @@ const allowedOrigins = [
   "https://quick-show-d3be-git-quick-show-rudra-d07b.vercel.app",
   "https://quick-show-76uynif6h-rudra-d07b.vercel.app",
 ];
-
-/* ==========================================
-   CORS CONFIGURATION
-========================================== */
 
 app.use(
   cors({
@@ -51,9 +44,7 @@ app.use(
         new Error("Origin not allowed by CORS")
       );
     },
-
     credentials: true,
-
     methods: [
       "GET",
       "POST",
@@ -62,7 +53,6 @@ app.use(
       "DELETE",
       "OPTIONS",
     ],
-
     allowedHeaders: [
       "Content-Type",
       "Authorization",
@@ -70,163 +60,133 @@ app.use(
   })
 );
 
-/* ==========================================
-   HEALTH CHECK
-========================================== */
+/* ==================== HEALTH ==================== */
 
 app.get("/api/health", (req, res) => {
-  return res.status(200).json({
+  res.status(200).json({
     success: true,
     message: "Quick Show server is running",
   });
 });
 
-/* ==========================================
-   DATABASE CONNECTION MIDDLEWARE
-========================================== */
+/* ==================== DATABASE ==================== */
 
 const ensureDB = async (req, res, next) => {
   try {
     await connectDB();
-    return next();
+    next();
   } catch (error) {
-    console.error("Database unavailable:", {
-      name: error.name,
-      message: error.message,
-      code: error.code,
-      cause: error.cause?.message,
-    });
+    console.error("Database unavailable:", error);
 
-    return res.status(503).json({
+    res.status(503).json({
       success: false,
       message: "Database temporarily unavailable",
     });
   }
 };
 
-/* ==========================================
-   STRIPE WEBHOOK
-========================================== */
+/* ==================== STRIPE WEBHOOK ==================== */
 
-// Stripe requires the raw request body.
-// Keep this BEFORE express.json().
-
+// Must remain before express.json().
 app.post(
   "/api/stripe/webhook",
-  express.raw({
-    type: "application/json",
-  }),
+  express.raw({ type: "application/json" }),
   ensureDB,
   stripeWebhooks
 );
 
-/* ==========================================
-   CLERK AUTHENTICATION
-========================================== */
+/* ==================== MIDDLEWARE ==================== */
 
 app.use(clerkMiddleware());
-
-/* ==========================================
-   JSON BODY PARSER
-========================================== */
-
 app.use(express.json());
 
-/* ==========================================
-   API ROUTES
-========================================== */
+/* ==================== PUBLIC MOVIE DISCOVERY ==================== */
 
-// Movie discovery routes that use TMDB only.
-// These do not need a MongoDB connection.
-app.get(
-  "/api/show/search",
-  showRouter
-);
+// Public TMDB endpoints do not require MongoDB.
+// Route directly to the corresponding showRouter
+// using its original /api/show mount path.
 
-app.get(
-  "/api/show/now-playing",
-  showRouter
-);
-
-app.get(
-  "/api/show/upcoming",
-  showRouter
-);
-
-// Movie details, admin show creation,
-// and scheduled shows require MongoDB.
 app.use(
   "/api/show",
-  ensureDB,
-  showRouter
+  (req, res, next) => {
+    const publicPaths = [
+      "/search",
+      "/now-playing",
+      "/upcoming",
+    ];
+
+    if (req.method === "GET" && publicPaths.includes(req.path)) {
+      return showRouter(req, res, next);
+    }
+
+    return next();
+  }
 );
 
-// Personalized recommendations
+/* ==================== API ROUTES ==================== */
+
+// Scheduled movies and movie details
+app.use("/api/show", ensureDB, showRouter);
+
+// Recommendations
 app.use(
   "/api/recommendations",
   ensureDB,
   recommendationRouter
 );
 
-// Seat booking and payments
+// Bookings and payments
 app.use(
   "/api/booking",
   ensureDB,
   bookingRouter
 );
 
-// Admin dashboard and movie management
+// Admin
 app.use(
   "/api/admin",
   ensureDB,
   adminRouter
 );
 
-// QR ticket verification and check-in
+// QR verification and check-in
 app.use(
   "/api/ticket",
   ensureDB,
   ticketRouter
 );
 
-// Customer profile and bookings
+// Users
 app.use(
   "/api/user",
   ensureDB,
   userRouter
 );
 
-// TMDB movie trailers
+// Trailers
 app.use(
   "/api/trailers",
   trailerRouter
 );
 
-/* ==========================================
-   ROOT ROUTE
-========================================== */
+/* ==================== ROOT ==================== */
 
 app.get("/", (req, res) => {
-  return res.status(200).send(
+  res.status(200).send(
     "Quick Show server is running"
   );
 });
 
-/* ==========================================
-   API 404 HANDLER
-========================================== */
+/* ==================== 404 ==================== */
 
 app.use("/api", (req, res) => {
-  return res.status(404).json({
+  res.status(404).json({
     success: false,
-    message:
-      `API route not found: ${req.method} ${req.originalUrl}`,
+    message: `API route not found: ${req.method} ${req.originalUrl}`,
   });
 });
 
-/* ==========================================
-   START LOCAL DEVELOPMENT SERVER
-========================================== */
+/* ==================== START SERVER ==================== */
 
 if (!process.env.VERCEL) {
   connectDB()
@@ -241,34 +201,27 @@ if (!process.env.VERCEL) {
         );
 
         console.log(
-          `Upcoming movies: http://localhost:${port}/api/show/upcoming`
+          `Upcoming: http://localhost:${port}/api/show/upcoming`
         );
 
         console.log(
-          `Now playing: http://localhost:${port}/api/show/now-playing`
+          `Now Playing: http://localhost:${port}/api/show/now-playing`
         );
 
         console.log(
-          "Admin permanent delete route: DELETE /api/admin/movies/:movieId/permanent"
+          "Ticket verify: POST /api/ticket/verify"
         );
 
         console.log(
-          "Ticket verify route: POST /api/ticket/verify"
-        );
-
-        console.log(
-          "Ticket check-in route: POST /api/ticket/check-in"
+          "Ticket check-in: POST /api/ticket/check-in"
         );
       });
     })
     .catch((error) => {
-      console.error("Failed to connect to MongoDB:", {
-        name: error.name,
-        message: error.message,
-        code: error.code,
-        cause: error.cause?.message,
-      });
-
+      console.error(
+        "Failed to connect to MongoDB:",
+        error
+      );
       process.exit(1);
     });
 }

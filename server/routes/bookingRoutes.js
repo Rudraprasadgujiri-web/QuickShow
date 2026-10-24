@@ -1,5 +1,6 @@
 
 import express from "express";
+import { requireAuth } from "@clerk/express";
 
 import {
   createBooking,
@@ -10,60 +11,79 @@ import {
   releaseSeatHold,
 } from "../controllers/bookingController.js";
 
+import {
+  cancelBooking,
+} from "../controllers/cancellationController.js";
+
 const bookingRouter = express.Router();
 
-// ==========================================
-// 1. HOLD SEATS FOR FIVE MINUTES
-// ==========================================
+/* ==========================================
+   HOLD SEATS FOR FIVE MINUTES
+========================================== */
 
-bookingRouter.post("/hold", holdSeats);
+bookingRouter.post(
+  "/hold",
+  requireAuth(),
+  holdSeats
+);
 
-// ==========================================
-// 2. RELEASE TEMPORARY SEAT HOLDS
-// ==========================================
+/* ==========================================
+   RELEASE TEMPORARY SEAT HOLDS
+========================================== */
 
 bookingRouter.post(
   "/release-hold",
+  requireAuth(),
   releaseSeatHold
 );
 
-// ==========================================
-// 3. GET OCCUPIED AND HELD SEATS
-// ==========================================
+/* ==========================================
+   GET OCCUPIED SEATS
+========================================== */
 
 bookingRouter.get(
   "/seats/:showId",
   getOccupiedSeats
 );
 
-// ==========================================
-// 4. CREATE BOOKING AND STRIPE CHECKOUT
-// ==========================================
+/* ==========================================
+   CREATE BOOKING
+========================================== */
 
 bookingRouter.post(
   "/create",
+  requireAuth(),
   createBooking
 );
 
-// ==========================================
-// 5. RETRY PAYMENT FOR EXISTING BOOKING
-// ==========================================
+/* ==========================================
+   RETRY STRIPE CHECKOUT
+========================================== */
 
 bookingRouter.post(
   "/checkout/:bookingId",
+  requireAuth(),
   createCheckoutForExistingBooking
 );
 
-// ==========================================
-// 6. CHECK STRIPE PAYMENT STATUS
-// ==========================================
+/* ==========================================
+   CHECK PAYMENT STATUS
+========================================== */
 
-// This endpoint must verify the signed-in
-// user owns the booking before returning
-// payment details.
 bookingRouter.get(
   "/status/:bookingId",
+  requireAuth(),
   getBookingPaymentStatus
+);
+
+/* ==========================================
+   CANCEL BOOKING AND REQUEST REFUND
+========================================== */
+
+bookingRouter.post(
+  "/cancel/:bookingId",
+  requireAuth(),
+  cancelBooking
 );
 
 export default bookingRouter;
