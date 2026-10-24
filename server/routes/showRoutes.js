@@ -1,9 +1,10 @@
-
 import express from "express";
+import { protectAdmin } from "../middleware/auth.js";
 
 import {
-  getNowPlayingMovies,
   searchMovies,
+  getNowPlayingMovies,
+  getUpcomingMovies,
   addShow,
   getShows,
   getShow,
@@ -11,22 +12,14 @@ import {
 
 const showRouter = express.Router();
 
-// Get movies currently playing from TMDB
-showRouter.get("/now-playing", getNowPlayingMovies);
-
-// Search movies by title using TMDB
-// Example: /api/show/search?query=Dangal&page=1
 showRouter.get("/search", searchMovies);
-
-// Get movies that have upcoming shows
+showRouter.get("/now-playing", getNowPlayingMovies);
+showRouter.get("/upcoming", getUpcomingMovies);
 showRouter.get("/all", getShows);
 
-// Add a new show
-showRouter.post("/add", addShow);
+showRouter.post("/add", protectAdmin, addShow);
 
-// Get movie details and its upcoming showtimes
-// Keep this route last
+// IMPORTANT: Keep this route last.
 showRouter.get("/:movieId", getShow);
-
 
 export default showRouter;
