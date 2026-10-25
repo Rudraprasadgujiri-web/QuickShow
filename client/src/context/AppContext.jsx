@@ -34,28 +34,13 @@ const FALLBACK_COUNTRIES = [
 ];
 
 const FALLBACK_INDIA_CITIES = [
-  "Mumbai",
-  "Pune",
-  "Navi Mumbai",
-  "Thane",
-  "Delhi",
-  "New Delhi",
-  "Bengaluru",
-  "Hyderabad",
-  "Chennai",
-  "Kolkata",
-  "Ahmedabad",
-  "Jaipur",
-  "Surat",
-  "Nagpur",
-  "Nashik",
-  "Lucknow",
-  "Indore",
-  "Chandigarh",
-  "Bhopal",
-  "Patna",
-  "Kochi",
-  "Goa",
+  "Mumbai", "Pune", "Navi Mumbai", "Thane",
+  "Delhi", "New Delhi", "Bengaluru",
+  "Hyderabad", "Chennai", "Kolkata",
+  "Ahmedabad", "Jaipur", "Surat",
+  "Nagpur", "Nashik", "Lucknow",
+  "Indore", "Chandigarh", "Bhopal",
+  "Patna", "Kochi", "Goa",
 ];
 
 // ==========================================
@@ -122,13 +107,10 @@ const normalizeMovie = (movie) => {
   const movieId =
     movie._id ?? movie.id ?? movie.tmdbId;
 
-  if (movieId == null) {
-    return null;
-  }
+  if (movieId == null) return null;
 
   return {
     ...movie,
-
     _id: movieId,
 
     tmdbId:
@@ -144,7 +126,6 @@ const normalizeMovie = (movie) => {
       "Untitled",
 
     poster_path: movie.poster_path || null,
-
     backdrop_path: movie.backdrop_path || null,
 
     genres: Array.isArray(movie.genres)
@@ -173,7 +154,6 @@ const normalizeShow = (show) => {
     return null;
   }
 
-  // Some endpoints return populated Show records.
   if (show.movie && typeof show.movie === "object") {
     return {
       ...show,
@@ -181,7 +161,6 @@ const normalizeShow = (show) => {
     };
   }
 
-  // Other endpoints may return direct Movie records.
   if (
     show.title ||
     show.original_title ||
@@ -201,7 +180,10 @@ const getMovieFromRecord = (record) => {
     return null;
   }
 
-  if (record.movie && typeof record.movie === "object") {
+  if (
+    record.movie &&
+    typeof record.movie === "object"
+  ) {
     return record.movie;
   }
 
@@ -216,14 +198,10 @@ const getMovieId = (movie) =>
   movie?._id ?? movie?.id ?? movie?.tmdbId;
 
 const getShowCity = (show) =>
-  show?.city ||
-  show?.location?.city ||
-  "";
+  show?.city || show?.location?.city || "";
 
 const getShowCountry = (show) =>
-  show?.country ||
-  show?.location?.country ||
-  "";
+  show?.country || show?.location?.country || "";
 
 const getReleaseTimestamp = (movie) => {
   const releaseDate =
@@ -243,11 +221,12 @@ const getReleaseTimestamp = (movie) => {
 export const AppProvider = ({ children }) => {
   const navigate = useNavigate();
 
-  // ========================================
   // AUTHENTICATION
-  // ========================================
 
-  const { user, isLoaded: isUserLoaded } = useUser();
+  const {
+    user,
+    isLoaded: isUserLoaded,
+  } = useUser();
 
   const {
     getToken,
@@ -255,62 +234,45 @@ export const AppProvider = ({ children }) => {
     isSignedIn,
   } = useAuth();
 
-  // ========================================
   // ADMIN STATE
-  // ========================================
 
   const [isAdmin, setIsAdmin] = useState(false);
-
   const [isAdminLoading, setIsAdminLoading] =
     useState(true);
 
   const adminRequestRef = useRef(null);
   const authIdentityRef = useRef(null);
 
-  // ========================================
   // NOW SHOWING STATE
-  // ========================================
 
   const [shows, setShows] = useState([]);
-
   const [showsLoading, setShowsLoading] =
     useState(true);
-
   const [showsError, setShowsError] = useState("");
 
-  // ========================================
-  // COMING SOON STATE
-  // ========================================
+  // UPCOMING MOVIES STATE
 
   const [upcomingMovies, setUpcomingMovies] =
     useState([]);
-
   const [upcomingLoading, setUpcomingLoading] =
     useState(true);
-
   const [upcomingError, setUpcomingError] =
     useState("");
 
-  // ========================================
-  // FAVORITES STATE
-  // ========================================
+  // FAVORITES
 
   const [favoriteMovies, setFavoriteMovies] =
     useState([]);
 
-  // ========================================
-  // LOCATION STATE
-  // ========================================
+  // LOCATION
 
   const [countries, setCountries] = useState([]);
   const [cities, setCities] = useState([]);
 
   const [loadingCountries, setLoadingCountries] =
     useState(false);
-
   const [loadingCities, setLoadingCities] =
     useState(false);
-
   const [locationError, setLocationError] =
     useState("");
 
@@ -341,9 +303,7 @@ export const AppProvider = ({ children }) => {
       return DEFAULT_LOCATION;
     });
 
-  // ========================================
-  // TMDB IMAGE BASE URL
-  // ========================================
+  // IMAGE BASE URL
 
   const image_base_url =
     import.meta.env.VITE_TMDB_IMAGE_BASE_URL ||
@@ -514,10 +474,7 @@ export const AppProvider = ({ children }) => {
         ].sort((a, b) => a.localeCompare(b))
       );
     } catch (error) {
-      console.error(
-        "Country API error:",
-        error
-      );
+      console.error("Country API error:", error);
 
       setCountries(FALLBACK_COUNTRIES);
 
@@ -570,10 +527,7 @@ export const AppProvider = ({ children }) => {
         ].sort((a, b) => a.localeCompare(b))
       );
     } catch (error) {
-      console.error(
-        "City API error:",
-        error
-      );
+      console.error("City API error:", error);
 
       setLocationError(
         country === "India"
@@ -616,7 +570,7 @@ export const AppProvider = ({ children }) => {
   );
 
   // ========================================
-  // FETCH NOW SHOWING MOVIES
+  // FETCH ADMIN-ADDED SHOWS
   // ========================================
 
   const fetchShows = useCallback(async () => {
@@ -698,15 +652,15 @@ export const AppProvider = ({ children }) => {
 
       setShowsError(message);
 
-      // Keep previously loaded data when a
-      // temporary network error occurs.
+      // Preserve previously loaded shows
+      // during temporary network failures.
     } finally {
       setShowsLoading(false);
     }
   }, []);
 
   // ========================================
-  // CITY-SPECIFIC SHOWS
+  // FILTER SHOWS BY CITY
   // ========================================
 
   const cityShows = useMemo(() => {
@@ -744,8 +698,7 @@ export const AppProvider = ({ children }) => {
         getShowCountry(record)
       );
 
-      // City is required for a scheduled show.
-      // Do not show tickets for a different city.
+      // Show only movies for the selected city.
       if (
         !showCity ||
         showCity !== selectedCity
@@ -760,7 +713,7 @@ export const AppProvider = ({ children }) => {
         return false;
       }
 
-      // Exclude expired scheduled shows.
+      // Hide expired showtimes.
       if (record.showDateTime) {
         const timestamp = new Date(
           record.showDateTime
@@ -791,7 +744,6 @@ export const AppProvider = ({ children }) => {
 
     for (const record of cityShows) {
       const movie = getMovieFromRecord(record);
-
       const movieId = getMovieId(movie);
 
       if (movieId == null) continue;
@@ -807,7 +759,7 @@ export const AppProvider = ({ children }) => {
   }, [cityShows]);
 
   // ========================================
-  // FETCH COMING SOON MOVIES
+  // FETCH UPCOMING MOVIES
   // ========================================
 
   const fetchUpcomingMovies = useCallback(
@@ -816,10 +768,6 @@ export const AppProvider = ({ children }) => {
       setUpcomingError("");
 
       try {
-        // This endpoint must be added to the
-        // backend. It should retrieve upcoming
-        // releases from TMDB using the server
-        // TMDB_API_KEY and region=IN.
         const { data } = await axios.get(
           "/api/show/upcoming"
         );
@@ -839,7 +787,11 @@ export const AppProvider = ({ children }) => {
               ? data.upcomingMovies
               : [];
 
-        const now = Date.now();
+        // Include movies releasing today.
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+
+        const todayTimestamp = today.getTime();
         const unique = new Map();
 
         for (const item of records) {
@@ -859,7 +811,7 @@ export const AppProvider = ({ children }) => {
 
           if (
             !Number.isFinite(releaseTime) ||
-            releaseTime <= now
+            releaseTime < todayTimestamp
           ) {
             continue;
           }
@@ -909,7 +861,7 @@ export const AppProvider = ({ children }) => {
   );
 
   // ========================================
-  // FAVORITES
+  // FETCH FAVORITES
   // ========================================
 
   const fetchFavoriteMovies = useCallback(
@@ -987,6 +939,40 @@ export const AppProvider = ({ children }) => {
     fetchUpcomingMovies();
   }, [fetchUpcomingMovies]);
 
+  // Refresh admin-added shows when a user
+  // returns to the website tab.
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (
+        document.visibilityState === "visible"
+      ) {
+        fetchShows();
+      }
+    };
+
+    window.addEventListener(
+      "focus",
+      refreshOnReturn
+    );
+
+    document.addEventListener(
+      "visibilitychange",
+      refreshOnReturn
+    );
+
+    return () => {
+      window.removeEventListener(
+        "focus",
+        refreshOnReturn
+      );
+
+      document.removeEventListener(
+        "visibilitychange",
+        refreshOnReturn
+      );
+    };
+  }, [fetchShows]);
+
   useEffect(() => {
     if (!isAuthLoaded || !isUserLoaded) {
       return;
@@ -1050,7 +1036,7 @@ export const AppProvider = ({ children }) => {
   ]);
 
   // ========================================
-  // CONTEXT VALUE
+  // CONTEXT VALUES
   // ========================================
 
   const value = {

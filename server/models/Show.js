@@ -1,7 +1,16 @@
 
 import mongoose from "mongoose";
 
-// Available special presentation features
+// Screening formats with independent prices
+export const SCREENING_FORMATS = [
+  "2D",
+  "3D",
+  "IMAX",
+  "4DX",
+  "4K",
+];
+
+// Optional presentation features
 export const SPECIAL_FORMATS = [
   "Dolby Atmos",
   "Laser",
@@ -9,7 +18,14 @@ export const SPECIAL_FORMATS = [
   "Dolby",
 ];
 
-// Temporary seat lock schema
+export const SEAT_CATEGORY_ROWS = {
+  Economy: ["A", "B"],
+  Regular: ["C", "D"],
+  Premium: ["E", "F", "G", "H"],
+  Recliner: ["I", "J"],
+};
+
+// Temporary seat locks
 const seatLockSchema = new mongoose.Schema(
   {
     seatId: {
@@ -17,109 +33,84 @@ const seatLockSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
-
     userId: {
       type: String,
       required: true,
     },
-
     expiresAt: {
       type: Date,
       required: true,
     },
   },
-  {
-    _id: false,
-  }
+  { _id: false }
 );
 
-// Seat category pricing schema
+// Individual seat category prices
 const seatCategorySchema = new mongoose.Schema(
   {
     name: {
       type: String,
       required: true,
-      enum: [
-        "Economy",
-        "Regular",
-        "Premium",
-        "Recliner",
-      ],
+      enum: Object.keys(SEAT_CATEGORY_ROWS),
     },
-
-    // Ticket price in Indian rupees
     price: {
       type: Number,
       required: true,
       min: 0,
+      validate: {
+        validator: Number.isFinite,
+        message: "Seat price must be a finite number.",
+      },
     },
-
-    // Seat rows belonging to this category
     rows: {
       type: [String],
       required: true,
     },
   },
-  {
-    _id: false,
-  }
+  { _id: false }
 );
 
-// Default seat categories
-const getDefaultSeatCategories = (basePrice) => [
-  {
-    name: "Economy",
-    price: basePrice,
-    rows: ["A", "B"],
-  },
-  {
-    name: "Regular",
-    price: basePrice,
-    rows: ["C", "D"],
-  },
-  {
-    name: "Premium",
-    price: basePrice,
-    rows: ["E", "F", "G", "H"],
-  },
-  {
-    name: "Recliner",
-    price: basePrice,
-    rows: ["I", "J"],
-  },
-];
+export const getDefaultSeatCategories = (basePrice = 0) => {
+  return Object.entries(SEAT_CATEGORY_ROWS).map(
+    ([name, rows]) => ({
+      name,
+      price: basePrice,
+      rows: [...rows],
+    })
+  );
+};
 
-// Main Show schema
 const showSchema = new mongoose.Schema(
   {
-    // Movie reference
     movie: {
       type: String,
       required: true,
       ref: "Movie",
     },
 
-    // Show date and time
     showDateTime: {
       type: Date,
       required: true,
     },
 
-    // Base ticket price in INR
+    // Base price for this specific screening
     showPrice: {
       type: Number,
       required: true,
       min: 0,
+      validate: {
+        validator: Number.isFinite,
+        message: "Show price must be a finite number.",
+      },
     },
 
-    // Currency
     currency: {
       type: String,
       enum: ["INR"],
       default: "INR",
     },
 
-    // Seat categories and prices
+    // Each screening has its own seat prices
     seatCategories: {
       type: [seatCategorySchema],
       default: function () {
@@ -129,36 +120,32 @@ const showSchema = new mongoose.Schema(
       },
     },
 
-    // City
     city: {
       type: String,
       required: true,
       trim: true,
     },
 
-    // Theatre
     theatre: {
       type: String,
       required: true,
       trim: true,
     },
 
-    // Movie language
     language: {
       type: String,
       required: true,
       trim: true,
     },
 
-    // Screening format
+    // 2D, 3D, IMAX, 4DX or 4K
     format: {
       type: String,
-      enum: ["2D", "3D", "IMAX", "4DX"],
+      enum: SCREENING_FORMATS,
       default: "2D",
+      required: true,
     },
 
-    // Special presentation features
-    // Multiple features can be selected per show.
     specialFormats: {
       type: [
         {
@@ -169,23 +156,18 @@ const showSchema = new mongoose.Schema(
       ],
       default: [],
       validate: {
-        validator: function (values) {
-          return (
-            Array.isArray(values) &&
-            new Set(values).size === values.length
-          );
-        },
+        validator: (values) =>
+          Array.isArray(values) &&
+          new Set(values).size === values.length,
         message: "Special formats must not contain duplicates.",
       },
     },
 
-    // Confirmed booked seats
     occupiedSeats: {
       type: mongoose.Schema.Types.Mixed,
       default: () => ({}),
     },
 
-    // Temporary seat reservations
     seatLocks: {
       type: [seatLockSchema],
       default: () => [],
@@ -197,33 +179,48 @@ const showSchema = new mongoose.Schema(
   }
 );
 
-// Validate seat category row assignments
+// Validate that every seat row belongs to one category
 showSchema.path("seatCategories").validate(
   function (categories) {
-    if (!categories || categories.length === 0) {
+    if (!Array.isArray(categories)) return false;
+
+    const expectedNames = Object.keys(
+      SEAT_CATEGORY_ROWS
+    );
+
+    if (categories.length !== expectedNames.length) {
       return false;
     }
 
-    const validRows = new Set(
-      "ABCDEFGHIJ".split("")
-    );
-
-    const usedRows = new Set();
     const usedNames = new Set();
+    const usedRows = new Set();
 
     for (const category of categories) {
+      if (!expectedNames.includes(category.name)) {
+        return false;
+      }
+
       if (usedNames.has(category.name)) {
         return false;
       }
 
       usedNames.add(category.name);
 
-      if (!category.rows?.length) {
+      if (!Array.isArray(category.rows)) {
+        return false;
+      }
+
+      const expectedRows =
+        SEAT_CATEGORY_ROWS[category.name];
+
+      if (
+        category.rows.length !== expectedRows.length
+      ) {
         return false;
       }
 
       for (const row of category.rows) {
-        if (!validRows.has(row)) {
+        if (!expectedRows.includes(row)) {
           return false;
         }
 
@@ -235,19 +232,25 @@ showSchema.path("seatCategories").validate(
       }
     }
 
-    return usedRows.size === validRows.size;
+    return usedRows.size === 10;
   },
-  "Seat categories must assign rows A-J exactly once, without duplicates."
+  "Seat categories must assign rows A-J correctly."
 );
 
-// Index for faster show searches
+// Efficient queries by city, movie and date
 showSchema.index({
   movie: 1,
   showDateTime: 1,
   city: 1,
 });
 
-// Create or reuse Show model
+// Screening search index
+showSchema.index({
+  city: 1,
+  showDateTime: 1,
+  format: 1,
+});
+
 const Show =
   mongoose.models.Show ||
   mongoose.model("Show", showSchema);

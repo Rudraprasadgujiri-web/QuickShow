@@ -1,21 +1,16 @@
 
-import React, {
-  useEffect,
-  useMemo,
-  useState,
-} from 'react'
-
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
-  CalendarIcon,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
-} from 'lucide-react'
+  Film,
+} from "lucide-react";
+import { useNavigate } from "react-router-dom";
+import { useAppContext } from "../context/AppContext";
 
-import { useNavigate } from 'react-router-dom'
-import { useAppContext } from '../context/AppContext'
-
-const ROTATION_INTERVAL = 8000
+const ROTATION_INTERVAL = 8000;
 
 const getMovieId = (movie) =>
   String(
@@ -23,194 +18,324 @@ const getMovieId = (movie) =>
     movie?.id ??
     movie?.tmdbId ??
     movie?.title ??
-    ''
-  )
+    ""
+  );
+
+const getImageUrl = (path, size = "w1280") => {
+  if (!path || typeof path !== "string") return null;
+
+  if (/^https?:\/\//i.test(path)) return path;
+
+  return `https://image.tmdb.org/t/p/${size}/${path.replace(/^\/+/, "")}`;
+};
+
+const getReleaseDate = (date) => {
+  if (!date) return "Release date to be announced";
+
+  const parsed = new Date(`${date.slice(0, 10)}T12:00:00`);
+
+  if (Number.isNaN(parsed.getTime())) {
+    return "Release date to be announced";
+  }
+
+  return parsed.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+};
 
 const HeroSection = () => {
-  const navigate = useNavigate()
+  const navigate = useNavigate();
 
   const {
     cityShows = [],
     selectedLocation,
     showsLoading,
     showsError,
-  } = useAppContext()
+    axios,
+  } = useAppContext();
 
-  const city = selectedLocation?.city || 'Mumbai'
+  const city = selectedLocation?.city || "Mumbai";
 
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [upcomingMovies, setUpcomingMovies] = useState([]);
+  const [upcomingLoading, setUpcomingLoading] = useState(true);
+  const [upcomingError, setUpcomingError] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [failedImages, setFailedImages] = useState({});
 
-  // Extract unique movies with valid backdrops.
-  const cityMovies = useMemo(() => {
-    const unique = new Map()
+  // Get admin-scheduled movies for the selected city.
+  const scheduledMovies = useMemo(() => {
+    const unique = new Map();
 
     for (const show of cityShows) {
-      const movie = show?.movie
+      const movie = show?.movie;
 
-      if (!movie || typeof movie !== 'object') {
-        continue
-      }
+      if (!movie || typeof movie !== "object") continue;
 
-      const id = getMovieId(movie)
+      const id = getMovieId(movie);
 
       if (id && !unique.has(id)) {
-        unique.set(id, movie)
+        unique.set(id, {
+          ...movie,
+          heroId: `scheduled-${id}`,
+          isScheduled: true,
+        });
       }
     }
 
-    return [...unique.values()]
-      .filter((movie) => movie?.backdrop_path)
-      .sort((a, b) =>
-        getMovieId(a).localeCompare(getMovieId(b))
+    return [...unique.values()];
+  }, [cityShows]);
+
+  // Fetch upcoming movies independently of admin shows.
+  useEffect(() => {
+    let active = true;
+
+    const fetchUpcomingMovies = async () => {
+      try {
+        setUpcomingLoading(true);
+        setUpcomingError("");
+
+        const baseURL = (
+          import.meta.env.VITE_BASE_URL || ""
+        ).replace(/\/+$/, "");
+
+        const endpoint = `${baseURL}/api/show/upcoming`;
+
+        let data;
+
+        if (axios && typeof axios.get === "function") {
+          const response = await axios.get(endpoint);
+          data = response.data;
+        } else {
+          const response = await fetch(endpoint);
+
+          if (!response.ok) {
+            throw new Error(
+              `Upcoming movies request failed: ${response.status}`
+            );
+          }
+
+          data = await response.json();
+        }
+
+        if (!data?.success) {
+          throw new Error(
+            data?.message || "Unable to load upcoming movies."
+          );
+        }
+
+        if (!active) return;
+
+        const unique = new Map();
+
+        for (const movie of data.movies || []) {
+          const id = getMovieId(movie);
+
+          if (!id || unique.has(id)) continue;
+
+          unique.set(id, {
+            ...movie,
+            heroId: `upcoming-${id}`,
+            isScheduled: false,
+          });
+        }
+
+        const allUpcoming = [...unique.values()];
+
+        // Prefer Hindi-language movies.
+        const hindiMovies = allUpcoming.filter(
+          (movie) => movie.original_language === "hi"
+        );
+
+        const otherMovies = allUpcoming.filter(
+          (movie) => movie.original_language !== "hi"
+        );
+
+        // Keep Hindi movies first, with other releases
+        // available if TMDB returns too few Hindi films.
+        setUpcomingMovies([
+          ...hindiMovies,
+          ...otherMovies,
+        ]);
+      } catch (error) {
+        console.error(
+          "Failed to fetch upcoming movies:",
+          error
+        );
+
+        if (active) {
+          setUpcomingError(
+            "Upcoming movies are temporarily unavailable."
+          );
+        }
+      } finally {
+        if (active) setUpcomingLoading(false);
+      }
+    };
+
+    fetchUpcomingMovies();
+
+    return () => {
+      active = false;
+    };
+  }, [axios]);
+
+  // Combine scheduled and upcoming movies.
+  // A scheduled movie should not appear twice.
+  const heroMovies = useMemo(() => {
+    const scheduledIds = new Set(
+      scheduledMovies.map((movie) =>
+        String(movie.tmdbId ?? movie.id ?? movie._id)
       )
-  }, [cityShows])
+    );
 
-  const movieCount = cityMovies.length
+    const upcoming = upcomingMovies.filter(
+      (movie) =>
+        !scheduledIds.has(
+          String(movie.tmdbId ?? movie.id ?? movie._id)
+        )
+    );
 
-  // Reset only when the selected city changes.
+    return [...scheduledMovies, ...upcoming]
+      .filter(
+        (movie) =>
+          movie.backdrop_path || movie.poster_path
+      )
+      .slice(0, 20);
+  }, [scheduledMovies, upcomingMovies]);
+
+  const movieCount = heroMovies.length;
+
   useEffect(() => {
-    setActiveIndex(0)
-  }, [city])
+    setActiveIndex(0);
+  }, [city]);
 
-  // Keep the index valid when movie count changes.
   useEffect(() => {
-    if (movieCount === 0) {
-      setActiveIndex(0)
-      return
-    }
+    setActiveIndex((current) =>
+      movieCount ? current % movieCount : 0
+    );
+  }, [movieCount]);
 
-    setActiveIndex((current) => current % movieCount)
-  }, [movieCount])
+  useEffect(() => {
+    if (movieCount <= 1) return;
+
+    const interval = setInterval(() => {
+      setActiveIndex(
+        (current) => (current + 1) % movieCount
+      );
+    }, ROTATION_INTERVAL);
+
+    return () => clearInterval(interval);
+  }, [movieCount]);
+
+  const previousMovie = () => {
+    if (movieCount <= 1) return;
+
+    setActiveIndex(
+      (current) =>
+        (current - 1 + movieCount) % movieCount
+    );
+  };
+
+  const nextMovie = () => {
+    if (movieCount <= 1) return;
+
+    setActiveIndex(
+      (current) => (current + 1) % movieCount
+    );
+  };
 
   const movie =
     movieCount > 0
-      ? cityMovies[activeIndex % movieCount]
-      : null
+      ? heroMovies[activeIndex % movieCount]
+      : null;
 
-  // Use appropriately sized TMDB backdrops instead of the poster-size base URL.
-  // Only use TMDB sizing for TMDB paths; preserve full custom URLs.
-  const backdropPath = movie?.backdrop_path
-  const isRemoteBackdrop = typeof backdropPath === 'string' && /^https?:\/\//i.test(backdropPath)
-  const backdrop = backdropPath
-    ? isRemoteBackdrop
-      ? backdropPath
-      : `https://image.tmdb.org/t/p/w1280/${String(backdropPath).replace(/^\/+/, '')}`
-    : null
+  const isScheduled = Boolean(movie?.isScheduled);
 
-  const backdropSrcSet = backdropPath && !isRemoteBackdrop
-    ? [
-        `https://image.tmdb.org/t/p/w780/${String(backdropPath).replace(/^\/+/, '')} 780w`,
-        `https://image.tmdb.org/t/p/w1280/${String(backdropPath).replace(/^\/+/, '')} 1280w`,
-      ].join(', ')
-    : undefined
+  const backdropPath =
+    movie?.backdrop_path || movie?.poster_path;
 
-  // Automatically rotate every 8 seconds.
-  useEffect(() => {
-    if (movieCount <= 1) {
-      return
-    }
+  const backdrop = getImageUrl(backdropPath);
 
-    const interval = setInterval(() => {
-      setActiveIndex((current) =>
-        (current + 1) % movieCount
-      )
-    }, ROTATION_INTERVAL)
-
-    return () => clearInterval(interval)
-  }, [movieCount])
-
-  const previousMovie = () => {
-    if (movieCount <= 1) return
-
-    setActiveIndex((current) =>
-      (current - 1 + movieCount) % movieCount
-    )
-  }
-
-  const nextMovie = () => {
-    if (movieCount <= 1) return
-
-    setActiveIndex((current) =>
-      (current + 1) % movieCount
-    )
-  }
-
-  const goToMovie = (index) => {
-    setActiveIndex(index)
-  }
-
-  const year = movie?.release_date
-    ? new Date(movie.release_date).getFullYear()
-    : null
+  const imageFailed =
+    movie && failedImages[movie.heroId];
 
   const isLoading =
-    showsLoading && movieCount === 0
+    showsLoading &&
+    upcomingLoading &&
+    movieCount === 0;
+
+  const goTo = (path) => {
+    navigate(path);
+    window.scrollTo(0, 0);
+  };
+
+  const handlePrimaryAction = () => {
+    if (isScheduled && movie) {
+      goTo(`/movies/${getMovieId(movie)}`);
+    } else {
+      goTo("/releases");
+    }
+  };
 
   return (
     <section
       className="
-        hero-section
-        relative
-        flex
-        min-h-[560px]
-        h-[80svh]
-        max-h-[850px]
-        items-center
-        overflow-hidden
-        bg-[#09090b]
-        sm:min-h-[600px]
-        md:h-screen
+        hero-section relative flex
+        h-[80svh] min-h-[560px]
+        max-h-[850px] items-center
+        overflow-hidden bg-[#09090b]
+        sm:min-h-[600px] md:h-screen
       "
     >
-      {/* A real image makes the main hero discoverable and prioritizable. */}
-      {backdrop && (
+      {/* Movie backdrop */}
+      {backdrop && !imageFailed && (
         <img
-          key={backdrop}
+          key={movie.heroId}
           src={backdrop}
-          srcSet={backdropSrcSet}
-          sizes="100vw"
           alt=""
           aria-hidden="true"
           width={1280}
           height={720}
           loading="eager"
-          fetchPriority={activeIndex === 0 ? 'high' : 'auto'}
+          fetchPriority="high"
           decoding="async"
-          className="pointer-events-none absolute inset-0 h-full w-full object-cover object-center"
+          onError={() =>
+            setFailedImages((current) => ({
+              ...current,
+              [movie.heroId]: true,
+            }))
+          }
+          className="
+            pointer-events-none absolute inset-0
+            h-full w-full object-cover
+            object-center
+          "
         />
       )}
 
-      {/* Dark gradients */}
-      <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/50 to-black/15" />
+      {/* Dark cinematic gradients */}
+      <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/55 to-black/20" />
+      <div className="absolute inset-0 bg-gradient-to-t from-[#09090b] via-transparent to-black/10" />
 
-      <div className="absolute inset-0 bg-gradient-to-t from-[#09090b] via-[#09090b]/15 to-transparent" />
-
-      {/* Soft lighting */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_70%_30%,rgba(191,219,254,0.16),transparent_55%)]" />
+      {/* Soft background lighting */}
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_70%_30%,rgba(191,219,254,0.12),transparent_55%)]" />
 
       {/* Hero content */}
       <div
         className="
-          relative
-          z-10
-          flex
-          w-full
-          flex-col
-          items-start
-          gap-4
-          px-5
-          pt-16
-          sm:gap-5
-          sm:px-8
-          md:px-16
-          lg:px-24
-          xl:px-36
+          relative z-10 flex w-full
+          flex-col items-start gap-4
+          px-5 pt-16
+          sm:gap-5 sm:px-8
+          md:px-16 lg:px-24 xl:px-36
         "
       >
         {isLoading ? (
           <div
             className="flex w-full max-w-2xl animate-pulse flex-col gap-5"
-            aria-label="Loading featured movie"
+            aria-label="Loading featured movies"
           >
             <div className="h-7 w-44 rounded-full bg-white/15" />
             <div className="h-14 w-3/4 rounded-lg bg-white/15" />
@@ -220,118 +345,125 @@ const HeroSection = () => {
           </div>
         ) : (
           <>
-            {/* City label */}
+            {/* Movie status */}
             <span
               className="
-                rounded-full
-                border
-                border-white/20
-                bg-white/10
-                px-3
-                py-1.5
-                text-[10px]
-                font-semibold
-                uppercase
-                tracking-[0.18em]
-                text-gray-100
-                backdrop-blur-md
-                sm:px-4
-                sm:text-xs
+                rounded-full border
+                border-white/20 bg-white/10
+                px-4 py-1.5 text-xs
+                font-semibold uppercase
+                tracking-[0.15em]
+                text-gray-100 backdrop-blur-md
               "
             >
-              Now Showing in {city}
+              {isScheduled
+                ? `Now Showing in ${city}`
+                : movie
+                  ? "Upcoming Movie"
+                  : "Quick Show"}
             </span>
 
             {/* Movie title */}
             <h1
               className="
-                max-w-2xl
-                text-3xl
-                font-extrabold
-                leading-tight
-                tracking-tight
-                text-white
+                max-w-2xl text-3xl
+                font-extrabold leading-tight
+                tracking-tight text-white
                 drop-shadow-lg
-                sm:text-4xl
-                md:text-5xl
+                sm:text-4xl md:text-5xl
                 lg:text-6xl
               "
             >
               {movie?.title ||
-                (showsError
-                  ? 'Unable to load movies'
-                  : `No shows available in ${city}`)}
+                "Discover Your Next Movie"}
             </h1>
 
-            {movie && (
+            {movie ? (
               <>
-                {/* Movie information */}
+                {/* Movie details */}
                 <div className="flex flex-wrap items-center gap-3 text-xs text-gray-100 sm:gap-4 sm:text-sm">
-                  {Number.isFinite(year) && (
-                    <span className="flex items-center gap-1.5 rounded-full border border-white/15 bg-black/25 px-3 py-1.5 backdrop-blur-sm">
-                      <CalendarIcon className="h-4 w-4" />
-                      {year}
+                  {movie.release_date && (
+                    <span className="flex items-center gap-2 rounded-full border border-white/15 bg-black/25 px-3 py-1.5 backdrop-blur-sm">
+                      <CalendarDays className="h-4 w-4" />
+                      {getReleaseDate(movie.release_date)}
                     </span>
                   )}
 
-                  {movie.vote_average != null && (
-                    <span className="rounded-full border border-amber-300/20 bg-black/25 px-3 py-1.5 backdrop-blur-sm">
-                      ⭐ {Number(movie.vote_average).toFixed(1)}/10
+                  {movie.original_language === "hi" && (
+                    <span className="rounded-full border border-white/15 bg-black/25 px-3 py-1.5">
+                      Hindi
                     </span>
                   )}
+
+                  {isScheduled &&
+                    movie.vote_average != null && (
+                      <span className="rounded-full border border-amber-300/20 bg-black/25 px-3 py-1.5">
+                        ⭐{" "}
+                        {Number(
+                          movie.vote_average
+                        ).toFixed(1)}
+                        /10
+                      </span>
+                    )}
                 </div>
 
-                {/* Overview */}
+                {/* Movie description */}
                 <p className="max-w-xl text-xs leading-6 text-gray-100 drop-shadow-md sm:text-sm sm:leading-7 md:text-base">
                   {movie.overview ||
-                    `Discover movies playing in ${city} and book your seats with Quick Show.`}
+                    (isScheduled
+                      ? `Book tickets for this movie in ${city}.`
+                      : "Discover this upcoming movie on Quick Show.")}
                 </p>
               </>
-            )}
-
-            {!movie && showsError && (
-              <p className="max-w-xl text-sm text-gray-200">
-                Please check your connection and try again.
+            ) : (
+              <p className="max-w-xl text-sm leading-7 text-gray-200">
+                {showsError || upcomingError
+                  ? "Movies are temporarily unavailable. Explore our movie collection."
+                  : "Explore upcoming releases and discover your next cinema experience."}
               </p>
             )}
 
-            {/* Explore movies */}
+            {/* Primary button */}
             <button
-              onClick={() => {
-                navigate('/movies')
-                window.scrollTo(0, 0)
-              }}
+              type="button"
+              onClick={
+                movie
+                  ? handlePrimaryAction
+                  : () => goTo("/movies")
+              }
               className="
-                group
-                mt-1
-                flex
-                cursor-pointer
-                items-center
-                gap-2
-                rounded-full
-                bg-primary
-                px-6
-                py-3
-                text-xs
-                font-semibold
-                text-white
-                shadow-lg
-                shadow-black/20
-                transition-all
-                duration-300
+                group mt-1 flex cursor-pointer
+                items-center gap-2 rounded-full
+                bg-primary px-6 py-3
+                text-xs font-semibold text-white
+                shadow-lg shadow-black/20
+                transition-all duration-300
                 hover:-translate-y-0.5
                 hover:bg-primary-dull
                 hover:shadow-xl
-                active:translate-y-0
-                sm:px-7
-                sm:py-3.5
-                sm:text-sm
+                sm:px-7 sm:py-3.5 sm:text-sm
               "
             >
-              Explore Movies
+              {isScheduled
+                ? "Book Tickets"
+                : movie
+                  ? "Explore Upcoming"
+                  : "Explore Movies"}
 
               <ArrowRight className="h-5 w-5 transition-transform duration-300 group-hover:translate-x-1" />
             </button>
+
+            {/* Secondary discovery button */}
+            {isScheduled && (
+              <button
+                type="button"
+                onClick={() => goTo("/releases")}
+                className="flex items-center gap-2 text-sm font-medium text-white/85 transition hover:text-white"
+              >
+                <Film className="h-4 w-4" />
+                View Upcoming Releases
+              </button>
+            )}
           </>
         )}
       </div>
@@ -340,6 +472,7 @@ const HeroSection = () => {
       {movieCount > 1 && (
         <div className="absolute bottom-12 right-5 z-20 flex items-center gap-3 sm:right-8 md:right-16 lg:right-24 xl:right-36">
           <button
+            type="button"
             onClick={previousMovie}
             aria-label="Previous movie"
             className="flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-md transition hover:bg-white/20"
@@ -352,6 +485,7 @@ const HeroSection = () => {
           </span>
 
           <button
+            type="button"
             onClick={nextMovie}
             aria-label="Next movie"
             className="flex h-10 w-10 items-center justify-center rounded-full border border-white/25 bg-black/35 text-white backdrop-blur-md transition hover:bg-white/20"
@@ -364,27 +498,28 @@ const HeroSection = () => {
       {/* Navigation dots */}
       {movieCount > 1 && (
         <div className="absolute bottom-5 left-1/2 z-20 flex max-w-[80vw] -translate-x-1/2 items-center gap-2 overflow-x-auto">
-          {cityMovies.map((item, index) => (
+          {heroMovies.map((item, index) => (
             <button
-              key={getMovieId(item)}
-              onClick={() => goToMovie(index)}
+              type="button"
+              key={item.heroId}
+              onClick={() => setActiveIndex(index)}
               aria-label={`Show ${item.title}`}
               aria-current={
                 index === activeIndex
-                  ? 'true'
+                  ? "true"
                   : undefined
               }
               className={`h-2 shrink-0 rounded-full transition-all duration-300 ${
                 index === activeIndex
-                  ? 'w-7 bg-white'
-                  : 'w-2 bg-white/40 hover:bg-white/70'
+                  ? "w-7 bg-white"
+                  : "w-2 bg-white/40 hover:bg-white/70"
               }`}
             />
           ))}
         </div>
       )}
     </section>
-  )
-}
+  );
+};
 
-export default HeroSection
+export default HeroSection;

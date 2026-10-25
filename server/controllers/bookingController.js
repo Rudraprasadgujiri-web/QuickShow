@@ -2,15 +2,12 @@ import mongoose from "mongoose";
 import Booking from "../models/Booking.js";
 import Show from "../models/Show.js";
 import Stripe from "stripe";
+import { randomBytes } from "node:crypto";
 
 const HOLD_DURATION_MS = 5 * 60 * 1000;
 const CHECKOUT_DURATION_MS = 31 * 60 * 1000;
 const CHECKOUT_LOCK_DURATION_MS = 36 * 60 * 1000;
 const MAX_SEATS_PER_USER = 5;
-
-// ---------------------------------------------
-// Seat validation
-// ---------------------------------------------
 
 const isValidSeat = (seat) =>
   typeof seat === "string" && /^[A-J][1-9]$/.test(seat);
@@ -22,10 +19,6 @@ const validateSeats = (showId, selectedSeats) =>
   selectedSeats.length <= MAX_SEATS_PER_USER &&
   selectedSeats.every(isValidSeat) &&
   new Set(selectedSeats).size === selectedSeats.length;
-
-// ---------------------------------------------
-// Seat category pricing in Indian Rupees
-// ---------------------------------------------
 
 const getSeatPrice = (show, seatId) => {
   const row = seatId[0];
@@ -48,7 +41,6 @@ const getSeatPrice = (show, seatId) => {
     );
   }
 
-  // Convert INR to paise for Stripe
   const paise = Math.round(price * 100);
 
   if (!Number.isSafeInteger(paise) || paise < 50) {
@@ -74,7 +66,6 @@ const getTotalPaise = (seatPrices) =>
     0
   );
 
-// Stripe receives a separate line item for each seat
 const getStripeLineItems = (show, seatPrices) =>
   seatPrices.map(({ seatId, category, paise }) => ({
     price_data: {
@@ -87,169 +78,368 @@ const getStripeLineItems = (show, seatPrices) =>
     quantity: 1,
   }));
 
-// ---------------------------------------------
-// Authentication
-// ---------------------------------------------
-
 const getUserId = (req) => {
   if (typeof req.auth !== "function") {
     return null;
   }
 
-  const auth = req.auth();
-
-  return auth?.userId || null;
+  return req.auth()?.userId || null;
 };
 
-// Verify payment with Stripe before issuing an entry ticket.
-// Call this from the Stripe webhook or an authenticated status endpoint.
-export const confirmPaidBookingFromStripeSession = async (session, bookingId) => {
-  if (!mongoose.isValidObjectId(bookingId)) {
-    throw new Error("Invalid booking ID for payment confirmation.");
-  }
-
-  if (
-    session?.mode !== "payment" ||
-    session?.payment_status !== "paid" ||
-    session?.currency?.toLowerCase() !== "inr" ||
-    String(session?.metadata?.bookingId) !== String(bookingId)
-  ) {
-    throw new Error("Stripe has not confirmed this INR booking payment.");
-  }
-
-  const booking = await Booking.findById(bookingId).select("+ticketToken");
-  if (!booking) throw new Error("Paid booking was not found.");
-
-  const expectedPaise = Math.round(Number(booking.amount) * 100);
-  if (
-    !Number.isSafeInteger(expectedPaise) ||
-    expectedPaise < 50 ||
-    session.amount_total !== expectedPaise
-  ) {
-    throw new Error("Stripe payment amount does not match the booking.");
-  }
-
-  if (!booking.isPaid) {
-    // Atomically prevent another booking from claiming these seats.
-    // A seat already assigned to this user is safe for a webhook retry.
-    const seatConditions = booking.bookedSeats.map((seat) => ({
-      $or: [
-        { [`occupiedSeats.${seat}`]: { $exists: false } },
-        { [`occupiedSeats.${seat}`]: booking.user },
-      ],
-    }));
-
-    const setOccupied = Object.fromEntries(
-      booking.bookedSeats.map((seat) => [
-        `occupiedSeats.${seat}`,
-        booking.user,
-      ])
-    );
-
-    const update = await Show.updateOne(
-      { _id: booking.show, $and: seatConditions },
-      {
-        $set: setOccupied,
-        $pull: {
-          seatLocks: {
-            userId: booking.user,
-            seatId: { $in: booking.bookedSeats },
-          },
-        },
-      }
-    );
-
-    if (!update.matchedCount) {
-      throw new Error(
-        "Payment succeeded, but the seats could not be confirmed. Manual review is required."
-      );
-    }
-
-    await Booking.updateOne(
-      { _id: booking._id, isPaid: false },
-      { $set: { isPaid: true, paymentLink: "" } }
-    );
-  }
-
-  // Ticket issuance is idempotent: a token is set only if missing.
-  // The token is not returned in this response or in public booking lists.
-  const { randomBytes } = await import("node:crypto");
-  await Booking.updateOne(
-    {
-      _id: booking._id,
-      isPaid: true,
-      ticketIssuedAt: null,
-    },
-    {
-      $set: {
-        ticketToken: randomBytes(32).toString("hex"),
-        ticketIssuedAt: new Date(),
-      },
-    }
-  );
-
-  return Booking.findById(bookingId);
-};
-
-// Extract the Stripe session ID from the stored checkout URL.
+// Extract checkout session ID from Stripe URL.
 const getCheckoutSessionId = (paymentLink) => {
   try {
     const url = new URL(paymentLink);
-    if (!url.hostname.endsWith("stripe.com")) return null;
-    return url.pathname.match(/(cs_(?:test|live)_[^/]+)/)?.[1] || null;
+
+    if (
+      url.hostname !== "checkout.stripe.com" &&
+      !url.hostname.endsWith(".stripe.com")
+    ) {
+      return null;
+    }
+
+    return (
+      url.pathname.match(
+        /(cs_(?:test|live)_[^/]+)/
+      )?.[1] || null
+    );
   } catch {
     return null;
   }
 };
 
-// GET /api/booking/status/:bookingId
-// Authenticated status reconciliation for customers returning from Stripe.
-export const getBookingPaymentStatus = async (req, res) => {
+// ==========================================
+// CONFIRM STRIPE PAYMENT
+// ==========================================
+
+export const confirmPaidBookingFromStripeSession =
+  async (stripeSession, bookingId) => {
+    if (!mongoose.isValidObjectId(bookingId)) {
+      throw new Error("Invalid booking ID.");
+    }
+
+    if (
+      stripeSession?.mode !== "payment" ||
+      stripeSession?.payment_status !== "paid" ||
+      stripeSession?.currency?.toLowerCase() !== "inr" ||
+      String(stripeSession?.metadata?.bookingId) !==
+        String(bookingId)
+    ) {
+      throw new Error(
+        "Stripe has not confirmed this INR payment."
+      );
+    }
+
+    const paymentIntentId =
+      typeof stripeSession.payment_intent === "string"
+        ? stripeSession.payment_intent
+        : stripeSession.payment_intent?.id;
+
+    if (!paymentIntentId) {
+      throw new Error(
+        "Stripe Payment Intent ID is missing."
+      );
+    }
+
+    const mongoSession =
+      await mongoose.startSession();
+
+    try {
+      await mongoSession.withTransaction(async () => {
+        const booking = await Booking.findById(
+          bookingId
+        )
+          .select("+ticketToken +paymentIntentId")
+          .session(mongoSession);
+
+        if (!booking) {
+          throw new Error("Booking not found.");
+        }
+
+        if (
+          (booking.cancellationStatus || "active") !==
+          "active"
+        ) {
+          throw new Error(
+            "Cancelled or refund-pending bookings cannot be confirmed."
+          );
+        }
+
+        const expectedPaise = Math.round(
+          Number(booking.amount) * 100
+        );
+
+        if (
+          !Number.isSafeInteger(expectedPaise) ||
+          expectedPaise < 50 ||
+          stripeSession.amount_total !== expectedPaise
+        ) {
+          throw new Error(
+            "Stripe payment amount does not match the booking."
+          );
+        }
+
+        if (
+          booking.paymentIntentId &&
+          booking.paymentIntentId !== paymentIntentId
+        ) {
+          throw new Error(
+            "Payment Intent does not match the booking."
+          );
+        }
+
+        // Webhook may already have confirmed payment.
+        if (booking.isPaid) {
+          booking.paymentIntentId = paymentIntentId;
+
+          if (
+            !booking.ticketToken ||
+            !booking.ticketIssuedAt
+          ) {
+            booking.ticketToken =
+              booking.ticketToken ||
+              randomBytes(32).toString("hex");
+
+            booking.ticketIssuedAt =
+              booking.ticketIssuedAt ||
+              new Date();
+          }
+
+          await booking.save({
+            session: mongoSession,
+          });
+
+          return;
+        }
+
+        const seats = booking.bookedSeats;
+
+        if (
+          !Array.isArray(seats) ||
+          seats.length < 1 ||
+          seats.length > MAX_SEATS_PER_USER ||
+          !seats.every(isValidSeat) ||
+          new Set(seats).size !== seats.length
+        ) {
+          throw new Error(
+            "Invalid booking seats."
+          );
+        }
+
+        const now = new Date();
+
+        const seatConditions = seats.map(
+          (seat) => ({
+            $or: [
+              {
+                [`occupiedSeats.${seat}`]: {
+                  $exists: false,
+                },
+              },
+              {
+                [`occupiedSeats.${seat}`]:
+                  booking._id.toString(),
+              },
+            ],
+          })
+        );
+
+        const occupiedUpdates =
+          Object.fromEntries(
+            seats.map((seat) => [
+              `occupiedSeats.${seat}`,
+              booking._id.toString(),
+            ])
+          );
+
+        const showUpdate =
+          await Show.updateOne(
+            {
+              _id: booking.show,
+              $and: seatConditions,
+            },
+            {
+              $set: occupiedUpdates,
+              $pull: {
+                seatLocks: {
+                  userId: booking.user,
+                  seatId: {
+                    $in: seats,
+                  },
+                },
+              },
+            },
+            {
+              session: mongoSession,
+            }
+          );
+
+        if (showUpdate.matchedCount !== 1) {
+          throw new Error(
+            "Payment succeeded but seats could not be confirmed. Manual review is required."
+          );
+        }
+
+        booking.isPaid = true;
+        booking.paymentLink = "";
+        booking.paymentIntentId = paymentIntentId;
+
+        booking.ticketToken =
+          booking.ticketToken ||
+          randomBytes(32).toString("hex");
+
+        booking.ticketIssuedAt =
+          booking.ticketIssuedAt ||
+          now;
+
+        booking.isCheckedIn = false;
+        booking.checkedInAt = null;
+        booking.checkedInBy = null;
+
+        await booking.save({
+          session: mongoSession,
+        });
+      });
+    } finally {
+      await mongoSession.endSession();
+    }
+
+    return Booking.findById(bookingId);
+  };
+
+// ==========================================
+// GET BOOKING PAYMENT STATUS
+// ==========================================
+
+export const getBookingPaymentStatus = async (
+  req,
+  res
+) => {
   try {
     const userId = getUserId(req);
+
     if (!userId) {
-      return res.status(401).json({ success: false, message: "Please sign in." });
+      return res.status(401).json({
+        success: false,
+        message: "Please sign in.",
+      });
     }
 
     const { bookingId } = req.params;
+
     if (!mongoose.isValidObjectId(bookingId)) {
-      return res.status(400).json({ success: false, message: "Invalid booking ID." });
+      return res.status(400).json({
+        success: false,
+        message: "Invalid booking ID.",
+      });
     }
 
-    const booking = await Booking.findOne({ _id: bookingId, user: userId });
+    const booking = await Booking.findOne({
+      _id: bookingId,
+      user: userId,
+    });
+
     if (!booking) {
-      return res.status(404).json({ success: false, message: "Booking not found." });
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found.",
+      });
+    }
+
+    const cancellationStatus =
+      booking.cancellationStatus || "active";
+
+    if (cancellationStatus !== "active") {
+      return res.json({
+        success: true,
+        isPaid: booking.isPaid,
+        ticketIssued: false,
+        cancellationStatus,
+        refundStatus:
+          booking.refundStatus || null,
+      });
     }
 
     if (booking.isPaid) {
-      return res.json({ success: true, isPaid: true, ticketIssued: Boolean(booking.ticketIssuedAt) });
+      return res.json({
+        success: true,
+        isPaid: true,
+        ticketIssued: Boolean(
+          booking.ticketIssuedAt
+        ),
+        cancellationStatus,
+      });
     }
 
-    const sessionId = getCheckoutSessionId(booking.paymentLink);
+    const sessionId =
+      getCheckoutSessionId(
+        booking.paymentLink
+      );
+
     if (!sessionId) {
-      return res.json({ success: true, isPaid: false, ticketIssued: false });
+      return res.json({
+        success: true,
+        isPaid: false,
+        ticketIssued: false,
+        cancellationStatus,
+      });
     }
 
     if (!process.env.STRIPE_SECRET_KEY) {
-      throw new Error("Stripe is not configured.");
+      throw new Error(
+        "Stripe is not configured."
+      );
     }
 
-    const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const stripe = new Stripe(
+      process.env.STRIPE_SECRET_KEY
+    );
 
-    if (session.payment_status === "paid") {
-      const confirmed = await confirmPaidBookingFromStripeSession(session, bookingId);
-      return res.json({ success: true, isPaid: confirmed.isPaid, ticketIssued: Boolean(confirmed.ticketIssuedAt) });
+    const stripeSession =
+      await stripe.checkout.sessions.retrieve(
+        sessionId
+      );
+
+    if (
+      stripeSession.payment_status === "paid"
+    ) {
+      const confirmed =
+        await confirmPaidBookingFromStripeSession(
+          stripeSession,
+          bookingId
+        );
+
+      return res.json({
+        success: true,
+        isPaid: confirmed.isPaid,
+        ticketIssued: Boolean(
+          confirmed.ticketIssuedAt
+        ),
+        cancellationStatus:
+          confirmed.cancellationStatus ||
+          "active",
+      });
     }
 
-    return res.json({ success: true, isPaid: false, ticketIssued: false });
+    return res.json({
+      success: true,
+      isPaid: false,
+      ticketIssued: false,
+      cancellationStatus,
+    });
   } catch (error) {
-    console.error("getBookingPaymentStatus error:", error);
-    return res.status(500).json({ success: false, message: "Unable to verify payment status." });
+    console.error(
+      "getBookingPaymentStatus error:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message:
+        "Unable to verify payment status.",
+    });
   }
 };
-
-// Safely handle missing seatLocks
 const safeSeatLocks = {
   $cond: [
     { $isArray: "$seatLocks" },
@@ -257,10 +447,6 @@ const safeSeatLocks = {
     [],
   ],
 };
-
-// ---------------------------------------------
-// Remove selected seat locks
-// ---------------------------------------------
 
 const removeUserLocks = async (
   showId,
@@ -304,9 +490,9 @@ const removeUserLocks = async (
   );
 };
 
-// =============================================
+// ==========================================
 // 1. HOLD SEATS FOR FIVE MINUTES
-// =============================================
+// ==========================================
 
 export const holdSeats = async (req, res) => {
   try {
@@ -315,13 +501,22 @@ export const holdSeats = async (req, res) => {
     if (!userId) {
       return res.status(401).json({
         success: false,
-        message: "Please log in to reserve seats.",
+        message:
+          "Please log in to reserve seats.",
       });
     }
 
-    const { showId, selectedSeats } = req.body;
+    const {
+      showId,
+      selectedSeats,
+    } = req.body;
 
-    if (!validateSeats(showId, selectedSeats)) {
+    if (
+      !validateSeats(
+        showId,
+        selectedSeats
+      )
+    ) {
       return res.status(400).json({
         success: false,
         message:
@@ -332,23 +527,26 @@ export const holdSeats = async (req, res) => {
     const now = new Date();
 
     const expiresAt = new Date(
-      now.getTime() + HOLD_DURATION_MS
+      now.getTime() +
+        HOLD_DURATION_MS
     );
 
-    const unbookedConditions = selectedSeats.map(
-      (seat) => ({
+    const unbookedConditions =
+      selectedSeats.map((seat) => ({
         [`occupiedSeats.${seat}`]: {
           $exists: false,
         },
-      })
-    );
+      }));
 
     const activeLocks = {
       $filter: {
         input: safeSeatLocks,
         as: "lock",
         cond: {
-          $gt: ["$$lock.expiresAt", now],
+          $gt: [
+            "$$lock.expiresAt",
+            now,
+          ],
         },
       },
     };
@@ -362,13 +560,18 @@ export const holdSeats = async (req, res) => {
             {
               $in: [
                 "$$lock.seatId",
-                { $literal: selectedSeats },
+                {
+                  $literal:
+                    selectedSeats,
+                },
               ],
             },
             {
               $ne: [
                 "$$lock.userId",
-                { $literal: userId },
+                {
+                  $literal: userId,
+                },
               ],
             },
           ],
@@ -385,7 +588,9 @@ export const holdSeats = async (req, res) => {
             {
               $eq: [
                 "$$lock.userId",
-                { $literal: userId },
+                {
+                  $literal: userId,
+                },
               ],
             },
             {
@@ -393,7 +598,10 @@ export const holdSeats = async (req, res) => {
                 {
                   $in: [
                     "$$lock.seatId",
-                    { $literal: selectedSeats },
+                    {
+                      $literal:
+                        selectedSeats,
+                    },
                   ],
                 },
               ],
@@ -412,7 +620,10 @@ export const holdSeats = async (req, res) => {
             $and: [
               {
                 $eq: [
-                  { $size: conflictingLocks },
+                  {
+                    $size:
+                      conflictingLocks,
+                  },
                   0,
                 ],
               },
@@ -420,7 +631,10 @@ export const holdSeats = async (req, res) => {
                 $lte: [
                   {
                     $add: [
-                      { $size: otherActiveSeats },
+                      {
+                        $size:
+                          otherActiveSeats,
+                      },
                       selectedSeats.length,
                     ],
                   },
@@ -440,7 +654,10 @@ export const holdSeats = async (req, res) => {
         cond: {
           $and: [
             {
-              $gt: ["$$lock.expiresAt", now],
+              $gt: [
+                "$$lock.expiresAt",
+                now,
+              ],
             },
             {
               $not: [
@@ -449,13 +666,18 @@ export const holdSeats = async (req, res) => {
                     {
                       $eq: [
                         "$$lock.userId",
-                        { $literal: userId },
+                        {
+                          $literal: userId,
+                        },
                       ],
                     },
                     {
                       $in: [
                         "$$lock.seatId",
-                        { $literal: selectedSeats },
+                        {
+                          $literal:
+                            selectedSeats,
+                        },
                       ],
                     },
                   ],
@@ -467,65 +689,79 @@ export const holdSeats = async (req, res) => {
       },
     };
 
-    const newLocks = selectedSeats.map(
-      (seatId) => ({
-        seatId,
-        userId,
-        expiresAt,
-      })
-    );
+    const newLocks =
+      selectedSeats.map(
+        (seatId) => ({
+          seatId,
+          userId,
+          expiresAt,
+        })
+      );
 
-    const show = await Show.findOneAndUpdate(
-      filter,
-      [
-        {
-          $set: {
-            seatLocks: {
-              $concatArrays: [
-                remainingLocks,
-                { $literal: newLocks },
-              ],
+    const show =
+      await Show.findOneAndUpdate(
+        filter,
+        [
+          {
+            $set: {
+              seatLocks: {
+                $concatArrays: [
+                  remainingLocks,
+                  {
+                    $literal:
+                      newLocks,
+                  },
+                ],
+              },
             },
           },
-        },
-      ],
-      { new: true }
-    );
+        ],
+        { new: true }
+      );
 
     if (!show) {
-      const exists = await Show.exists({
-        _id: showId,
-      });
+      const exists =
+        await Show.exists({
+          _id: showId,
+        });
 
-      return res.status(
-        exists ? 409 : 404
-      ).json({
-        success: false,
-        message: exists
-          ? "A seat is unavailable, or you have reached the five-seat limit. Refresh and try again."
-          : "Show not found.",
-      });
+      return res
+        .status(
+          exists ? 409 : 404
+        )
+        .json({
+          success: false,
+          message: exists
+            ? "A seat is unavailable, or you have reached the five-seat limit. Refresh and try again."
+            : "Show not found.",
+        });
     }
 
     return res.json({
       success: true,
-      message: "Seats held for five minutes.",
-      heldSeats: selectedSeats,
+      message:
+        "Seats held for five minutes.",
+      heldSeats:
+        selectedSeats,
       expiresAt,
     });
   } catch (error) {
-    console.error("holdSeats error:", error);
+    console.error(
+      "holdSeats error:",
+      error
+    );
 
     return res.status(500).json({
       success: false,
-      message: "Unable to reserve seats.",
+      message:
+        "Unable to reserve seats.",
     });
   }
 };
 
-// =============================================
+// ==========================================
 // 2. RELEASE TEMPORARY SEAT HOLDS
-// =============================================
+// ==========================================
 
 export const releaseSeatHold = async (
   req,
@@ -541,18 +777,30 @@ export const releaseSeatHold = async (
       });
     }
 
-    const { showId, selectedSeats } = req.body;
+    const {
+      showId,
+      selectedSeats,
+    } = req.body;
 
     if (
-      !mongoose.isValidObjectId(showId) ||
-      !Array.isArray(selectedSeats) ||
-      !selectedSeats.every(isValidSeat) ||
-      new Set(selectedSeats).size !==
+      !mongoose.isValidObjectId(
+        showId
+      ) ||
+      !Array.isArray(
+        selectedSeats
+      ) ||
+      !selectedSeats.every(
+        isValidSeat
+      ) ||
+      new Set(
+        selectedSeats
+      ).size !==
         selectedSeats.length
     ) {
       return res.status(400).json({
         success: false,
-        message: "Invalid show or seat selection.",
+        message:
+          "Invalid show or seat selection.",
       });
     }
 
@@ -564,7 +812,8 @@ export const releaseSeatHold = async (
 
     return res.json({
       success: true,
-      message: "Temporary seat holds released.",
+      message:
+        "Temporary seat holds released.",
     });
   } catch (error) {
     console.error(
@@ -574,37 +823,46 @@ export const releaseSeatHold = async (
 
     return res.status(500).json({
       success: false,
-      message: "Unable to release seats.",
+      message:
+        "Unable to release seats.",
     });
   }
 };
 
-// =============================================
+// ==========================================
 // 3. GET OCCUPIED AND HELD SEATS
-// =============================================
+// ==========================================
 
 export const getOccupiedSeats = async (
   req,
   res
 ) => {
   try {
-    const { showId } = req.params;
+    const { showId } =
+      req.params;
 
-    if (!mongoose.isValidObjectId(showId)) {
+    if (
+      !mongoose.isValidObjectId(
+        showId
+      )
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Invalid show ID.",
+        message:
+          "Invalid show ID.",
       });
     }
 
-    const show = await Show.findById(
-      showId
-    ).lean();
+    const show =
+      await Show.findById(
+        showId
+      ).lean();
 
     if (!show) {
       return res.status(404).json({
         success: false,
-        message: "Show not found.",
+        message:
+          "Show not found.",
       });
     }
 
@@ -613,55 +871,69 @@ export const getOccupiedSeats = async (
 
     const occupied =
       show.occupiedSeats &&
-      typeof show.occupiedSeats === "object" &&
-      !Array.isArray(show.occupiedSeats)
+      typeof show.occupiedSeats ===
+        "object" &&
+      !Array.isArray(
+        show.occupiedSeats
+      )
         ? show.occupiedSeats
         : {};
 
-    const confirmedSeats = Object.keys(
-      occupied
-    );
+    const confirmedSeats =
+      Object.keys(
+        occupied
+      );
 
-    const locks = Array.isArray(
-      show.seatLocks
-    )
-      ? show.seatLocks
-      : [];
+    const locks =
+      Array.isArray(
+        show.seatLocks
+      )
+        ? show.seatLocks
+        : [];
 
-    const activeLocks = locks.filter(
-      (lock) =>
-        new Date(lock.expiresAt) > now
-    );
+    const activeLocks =
+      locks.filter(
+        (lock) =>
+          new Date(
+            lock.expiresAt
+          ) > now
+      );
 
     const heldSeats = [
       ...new Set(
         activeLocks.map(
-          (lock) => lock.seatId
+          (lock) =>
+            lock.seatId
         )
       ),
     ];
 
-    const myHeldSeats = userId
-      ? [
-          ...new Set(
-            activeLocks
-              .filter(
-                (lock) =>
-                  lock.userId === userId
-              )
-              .map(
-                (lock) => lock.seatId
-              )
-          ),
-        ]
-      : [];
+    const myHeldSeats =
+      userId
+        ? [
+            ...new Set(
+              activeLocks
+                .filter(
+                  (lock) =>
+                    lock.userId ===
+                    userId
+                )
+                .map(
+                  (lock) =>
+                    lock.seatId
+                )
+            ),
+          ]
+        : [];
 
     const expiresAtBySeat =
       Object.fromEntries(
-        activeLocks.map((lock) => [
-          lock.seatId,
-          lock.expiresAt,
-        ])
+        activeLocks.map(
+          (lock) => [
+            lock.seatId,
+            lock.expiresAt,
+          ]
+        )
       );
 
     return res.json({
@@ -690,10 +962,9 @@ export const getOccupiedSeats = async (
     });
   }
 };
-
-// =============================================
+// ==========================================
 // 4. CREATE BOOKING AND STRIPE CHECKOUT
-// =============================================
+// ==========================================
 
 export const createBooking = async (
   req,
@@ -701,7 +972,7 @@ export const createBooking = async (
 ) => {
   let booking = null;
   let stripe = null;
-  let session = null;
+  let stripeSession = null;
   let showId = null;
   let selectedSeats = [];
   let userId = null;
@@ -736,7 +1007,8 @@ export const createBooking = async (
       });
     }
 
-    const origin = req.headers.origin;
+    const origin =
+      req.headers.origin;
 
     if (!origin) {
       return res.status(400).json({
@@ -747,7 +1019,8 @@ export const createBooking = async (
     }
 
     if (
-      !process.env.STRIPE_SECRET_KEY
+      !process.env
+        .STRIPE_SECRET_KEY
     ) {
       throw new Error(
         "STRIPE_SECRET_KEY is not configured."
@@ -756,58 +1029,69 @@ export const createBooking = async (
 
     const now = new Date();
 
-    const lockExpiresAt = new Date(
-      now.getTime() +
-        CHECKOUT_LOCK_DURATION_MS
-    );
+    const lockExpiresAt =
+      new Date(
+        now.getTime() +
+          CHECKOUT_LOCK_DURATION_MS
+      );
 
     const checkoutConditions =
-      selectedSeats.map((seat) => ({
-        $expr: {
-          $gt: [
-            {
-              $size: {
-                $filter: {
-                  input: safeSeatLocks,
-                  as: "lock",
-                  cond: {
-                    $and: [
-                      {
-                        $eq: [
-                          "$$lock.seatId",
-                          { $literal: seat },
-                        ],
-                      },
-                      {
-                        $eq: [
-                          "$$lock.userId",
-                          { $literal: userId },
-                        ],
-                      },
-                      {
-                        $gt: [
-                          "$$lock.expiresAt",
-                          now,
-                        ],
-                      },
-                    ],
+      selectedSeats.map(
+        (seat) => ({
+          $expr: {
+            $gt: [
+              {
+                $size: {
+                  $filter: {
+                    input:
+                      safeSeatLocks,
+                    as: "lock",
+                    cond: {
+                      $and: [
+                        {
+                          $eq: [
+                            "$$lock.seatId",
+                            {
+                              $literal:
+                                seat,
+                            },
+                          ],
+                        },
+                        {
+                          $eq: [
+                            "$$lock.userId",
+                            {
+                              $literal:
+                                userId,
+                            },
+                          ],
+                        },
+                        {
+                          $gt: [
+                            "$$lock.expiresAt",
+                            now,
+                          ],
+                        },
+                      ],
+                    },
                   },
                 },
               },
-            },
-            0,
-          ],
-        },
-      }));
+              0,
+            ],
+          },
+        })
+      );
 
     const checkoutFilter = {
       _id: showId,
       $and: [
         ...selectedSeats.map(
           (seat) => ({
-            [`occupiedSeats.${seat}`]: {
-              $exists: false,
-            },
+            [`occupiedSeats.${seat}`]:
+              {
+                $exists: false,
+              },
           })
         ),
         ...checkoutConditions,
@@ -822,7 +1106,8 @@ export const createBooking = async (
             $set: {
               seatLocks: {
                 $map: {
-                  input: safeSeatLocks,
+                  input:
+                    safeSeatLocks,
                   as: "lock",
                   in: {
                     $cond: [
@@ -886,11 +1171,15 @@ export const createBooking = async (
 
     releaseLocksOnError = true;
 
-    const show = await Show.findById(
-      showId
-    ).populate("movie");
+    const show =
+      await Show.findById(
+        showId
+      ).populate("movie");
 
-    if (!show || !show.movie) {
+    if (
+      !show ||
+      !show.movie
+    ) {
       await removeUserLocks(
         showId,
         userId,
@@ -906,30 +1195,33 @@ export const createBooking = async (
       });
     }
 
-    // Calculate each seat's actual INR price
-    const seatPrices = getSeatPrices(
-      show,
-      selectedSeats
-    );
+    const seatPrices =
+      getSeatPrices(
+        show,
+        selectedSeats
+      );
 
-    const totalPaise = getTotalPaise(
-      seatPrices
-    );
+    const totalPaise =
+      getTotalPaise(
+        seatPrices
+      );
 
-    // Store booking total in rupees
-    booking = await Booking.create({
-      user: userId,
-      show: showId,
-      amount: totalPaise / 100,
-      bookedSeats: selectedSeats,
-    });
+    booking =
+      await Booking.create({
+        user: userId,
+        show: showId,
+        amount:
+          totalPaise / 100,
+        bookedSeats:
+          selectedSeats,
+      });
 
     stripe = new Stripe(
-      process.env.STRIPE_SECRET_KEY
+      process.env
+        .STRIPE_SECRET_KEY
     );
 
-    // Each seat has its own category price
-    session =
+    stripeSession =
       await stripe.checkout.sessions.create({
         mode: "payment",
 
@@ -939,31 +1231,35 @@ export const createBooking = async (
         cancel_url:
           `${origin}/my-bookings`,
 
-        line_items: getStripeLineItems(
-          show,
-          seatPrices
-        ),
+        line_items:
+          getStripeLineItems(
+            show,
+            seatPrices
+          ),
 
         metadata: {
           bookingId:
             booking._id.toString(),
         },
 
-        expires_at: Math.floor(
-          (Date.now() +
-            CHECKOUT_DURATION_MS) /
-            1000
-        ),
+        expires_at:
+          Math.floor(
+            (Date.now() +
+              CHECKOUT_DURATION_MS) /
+              1000
+          ),
       });
 
-    booking.paymentLink = session.url;
+    booking.paymentLink =
+      stripeSession.url;
 
     await booking.save();
 
     return res.json({
       success: true,
-      url: session.url,
-      bookingId: booking._id,
+      url: stripeSession.url,
+      bookingId:
+        booking._id,
     });
   } catch (error) {
     console.error(
@@ -971,12 +1267,17 @@ export const createBooking = async (
       error
     );
 
-    if (session?.id && stripe) {
+    if (
+      stripeSession?.id &&
+      stripe
+    ) {
       try {
         await stripe.checkout.sessions.expire(
-          session.id
+          stripeSession.id
         );
-      } catch (expireError) {
+      } catch (
+        expireError
+      ) {
         console.error(
           "Stripe session expiry error:",
           expireError.message
@@ -987,11 +1288,12 @@ export const createBooking = async (
     if (booking?._id) {
       await Booking.findByIdAndDelete(
         booking._id
-      ).catch((cleanupError) =>
-        console.error(
-          "Booking cleanup error:",
-          cleanupError.message
-        )
+      ).catch(
+        (cleanupError) =>
+          console.error(
+            "Booking cleanup error:",
+            cleanupError.message
+          )
       );
     }
 
@@ -1005,11 +1307,12 @@ export const createBooking = async (
         showId,
         userId,
         selectedSeats
-      ).catch((cleanupError) =>
-        console.error(
-          "Seat hold cleanup error:",
-          cleanupError.message
-        )
+      ).catch(
+        (cleanupError) =>
+          console.error(
+            "Seat hold cleanup error:",
+            cleanupError.message
+          )
       );
     }
 
@@ -1021,21 +1324,25 @@ export const createBooking = async (
   }
 };
 
-// =============================================
+// ==========================================
 // 5. RESTART STRIPE CHECKOUT
-// =============================================
+// ==========================================
 
 export const createCheckoutForExistingBooking =
   async (req, res) => {
     let stripe = null;
-    let session = null;
+    let stripeSession = null;
 
     try {
-      const userId = getUserId(req);
+      const userId =
+        getUserId(req);
 
-      const { bookingId } = req.params;
+      const {
+        bookingId,
+      } = req.params;
 
-      const origin = req.headers.origin;
+      const origin =
+        req.headers.origin;
 
       if (!userId) {
         return res.status(401).json({
@@ -1066,7 +1373,8 @@ export const createCheckoutForExistingBooking =
       }
 
       if (
-        !process.env.STRIPE_SECRET_KEY
+        !process.env
+          .STRIPE_SECRET_KEY
       ) {
         throw new Error(
           "STRIPE_SECRET_KEY is not configured."
@@ -1084,6 +1392,18 @@ export const createCheckoutForExistingBooking =
           success: false,
           message:
             "Booking not found.",
+        });
+      }
+
+      // Block payment retry after cancellation.
+      if (
+        (booking.cancellationStatus ||
+          "active") !== "active"
+      ) {
+        return res.status(409).json({
+          success: false,
+          message:
+            "Cancelled or refund-pending bookings cannot restart checkout.",
         });
       }
 
@@ -1106,7 +1426,9 @@ export const createCheckoutForExistingBooking =
         seats.length < 1 ||
         seats.length >
           MAX_SEATS_PER_USER ||
-        !seats.every(isValidSeat) ||
+        !seats.every(
+          isValidSeat
+        ) ||
         new Set(seats).size !==
           seats.length
       ) {
@@ -1118,37 +1440,31 @@ export const createCheckoutForExistingBooking =
       }
 
       stripe = new Stripe(
-        process.env.STRIPE_SECRET_KEY
+        process.env
+          .STRIPE_SECRET_KEY
       );
 
-      // Check existing payment session
-      if (booking.paymentLink) {
-        let previousSessionId = null;
-
-        try {
-          const previousUrl = new URL(
+      // Check previous Stripe Checkout session.
+      if (
+        booking.paymentLink
+      ) {
+        const previousSessionId =
+          getCheckoutSessionId(
             booking.paymentLink
           );
 
-          const match =
-            previousUrl.pathname.match(
-              /(cs_(?:test|live)_[^/]+)/
-            );
-
-          previousSessionId =
-            match?.[1] || null;
-        } catch {
-          previousSessionId = null;
-        }
-
-        if (previousSessionId) {
+        if (
+          previousSessionId
+        ) {
           const previousSession =
             await stripe.checkout.sessions.retrieve(
               previousSessionId
             );
 
-          // Reconcile a successful payment and issue a secure QR ticket.
-          if (previousSession.payment_status === "paid") {
+          if (
+            previousSession.payment_status ===
+            "paid"
+          ) {
             await confirmPaidBookingFromStripeSession(
               previousSession,
               booking._id.toString()
@@ -1158,7 +1474,8 @@ export const createCheckoutForExistingBooking =
               success: true,
               paid: true,
               isPaid: true,
-              message: "Payment confirmed. Your QR ticket is ready.",
+              message:
+                "Payment confirmed. Your QR ticket is ready.",
             });
           }
 
@@ -1173,60 +1490,66 @@ export const createCheckoutForExistingBooking =
         }
       }
 
-      const now = new Date();
+      const now =
+        new Date();
 
       const seatConditions =
-        seats.map((seat) => ({
-          [`occupiedSeats.${seat}`]: {
-            $exists: false,
-          },
-        }));
+        seats.map(
+          (seat) => ({
+            [`occupiedSeats.${seat}`]:
+              {
+                $exists: false,
+              },
+          })
+        );
 
       const lockConditions =
-        seats.map((seat) => ({
-          $expr: {
-            $gt: [
-              {
-                $size: {
-                  $filter: {
-                    input:
-                      safeSeatLocks,
-                    as: "lock",
-                    cond: {
-                      $and: [
-                        {
-                          $eq: [
-                            "$$lock.seatId",
-                            {
-                              $literal:
-                                seat,
-                            },
-                          ],
-                        },
-                        {
-                          $eq: [
-                            "$$lock.userId",
-                            {
-                              $literal:
-                                userId,
-                            },
-                          ],
-                        },
-                        {
-                          $gt: [
-                            "$$lock.expiresAt",
-                            now,
-                          ],
-                        },
-                      ],
+        seats.map(
+          (seat) => ({
+            $expr: {
+              $gt: [
+                {
+                  $size: {
+                    $filter: {
+                      input:
+                        safeSeatLocks,
+                      as: "lock",
+                      cond: {
+                        $and: [
+                          {
+                            $eq: [
+                              "$$lock.seatId",
+                              {
+                                $literal:
+                                  seat,
+                              },
+                            ],
+                          },
+                          {
+                            $eq: [
+                              "$$lock.userId",
+                              {
+                                $literal:
+                                  userId,
+                              },
+                            ],
+                          },
+                          {
+                            $gt: [
+                              "$$lock.expiresAt",
+                              now,
+                            ],
+                          },
+                        ],
+                      },
                     },
                   },
                 },
-              },
-              0,
-            ],
-          },
-        }));
+                0,
+              ],
+            },
+          })
+        );
 
       const show =
         await Show.findOne({
@@ -1235,7 +1558,9 @@ export const createCheckoutForExistingBooking =
             ...seatConditions,
             ...lockConditions,
           ],
-        }).populate("movie");
+        }).populate(
+          "movie"
+        );
 
       if (
         !show ||
@@ -1248,7 +1573,6 @@ export const createCheckoutForExistingBooking =
         });
       }
 
-      // Calculate current seat prices
       const seatPrices =
         getSeatPrices(
           show,
@@ -1260,8 +1584,6 @@ export const createCheckoutForExistingBooking =
           seatPrices
         );
 
-      // Do not silently change an
-      // existing booking's total
       if (
         Math.round(
           Number(
@@ -1276,8 +1598,7 @@ export const createCheckoutForExistingBooking =
         });
       }
 
-      // Create new INR checkout session
-      session =
+      stripeSession =
         await stripe.checkout.sessions.create({
           mode: "payment",
 
@@ -1298,21 +1619,23 @@ export const createCheckoutForExistingBooking =
               booking._id.toString(),
           },
 
-          expires_at: Math.floor(
-            (Date.now() +
-              CHECKOUT_DURATION_MS) /
-              1000
-          ),
+          expires_at:
+            Math.floor(
+              (Date.now() +
+                CHECKOUT_DURATION_MS) /
+                1000
+            ),
         });
 
       booking.paymentLink =
-        session.url;
+        stripeSession.url;
 
       await booking.save();
 
       return res.json({
         success: true,
-        url: session.url,
+        url:
+          stripeSession.url,
       });
     } catch (error) {
       console.error(
@@ -1320,12 +1643,17 @@ export const createCheckoutForExistingBooking =
         error
       );
 
-      if (session?.id && stripe) {
+      if (
+        stripeSession?.id &&
+        stripe
+      ) {
         try {
           await stripe.checkout.sessions.expire(
-            session.id
+            stripeSession.id
           );
-        } catch (expireError) {
+        } catch (
+          expireError
+        ) {
           console.error(
             "Stripe session expiry error:",
             expireError.message

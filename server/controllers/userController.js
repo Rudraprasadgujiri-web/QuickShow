@@ -3,12 +3,19 @@ import { clerkClient } from "@clerk/express";
 import Booking from "../models/Booking.js";
 import Movie from "../models/Movie.js";
 
+// ==========================================
+// GET AUTHENTICATED CLERK USER
+// ==========================================
+
 const getAuthenticatedUserId = (req) => {
   const auth = req.auth();
   return auth?.userId;
 };
 
-// Get bookings for the signed-in user
+// ==========================================
+// GET USER BOOKINGS
+// ==========================================
+
 export const getUserBookings = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
@@ -20,22 +27,55 @@ export const getUserBookings = async (req, res) => {
       });
     }
 
-    const bookings = await Booking.find({ user: userId })
+    // Get all bookings belonging to the user.
+    // Include QR token for eligible paid bookings.
+    const bookings = await Booking.find({
+      user: userId,
+    })
       .select("+ticketToken")
       .populate({
         path: "show",
-        populate: { path: "movie" },
+        populate: {
+          path: "movie",
+        },
       })
       .sort({ createdAt: -1 });
 
     const safeBookings = bookings.map((booking) => {
       const data = booking.toObject();
 
-      // Never expose ticket tokens for unpaid bookings.
-      if (!data.isPaid) {
+      // Support bookings created before the
+      // cancellation feature was introduced.
+      const cancellationStatus =
+        data.cancellationStatus || "active";
+
+      data.cancellationStatus =
+        cancellationStatus;
+
+      data.refundStatus =
+        data.refundStatus || null;
+
+      data.refundAmount =
+        data.refundAmount ?? 0;
+
+      // QR tickets are available only for
+      // active, paid bookings.
+      const canShowTicket =
+        data.isPaid === true &&
+        cancellationStatus === "active";
+
+      // Never expose QR ticket tokens for:
+      // - Unpaid bookings
+      // - Refund-pending bookings
+      // - Cancelled bookings
+      if (!canShowTicket) {
         delete data.ticketToken;
         delete data.ticketIssuedAt;
       }
+
+      // Never expose internal Stripe identifiers.
+      delete data.paymentIntentId;
+      delete data.refundId;
 
       return data;
     });
@@ -45,7 +85,10 @@ export const getUserBookings = async (req, res) => {
       bookings: safeBookings,
     });
   } catch (error) {
-    console.error("getUserBookings error:", error);
+    console.error(
+      "getUserBookings error:",
+      error
+    );
 
     return res.status(500).json({
       success: false,
@@ -54,11 +97,13 @@ export const getUserBookings = async (req, res) => {
   }
 };
 
-// Add or remove a favorite movie
+// ==========================================
+// ADD OR REMOVE FAVORITE MOVIE
+// ==========================================
+
 export const updateFavorite = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
-    const { movieId } = req.body;
 
     if (!userId) {
       return res.status(401).json({
@@ -67,6 +112,8 @@ export const updateFavorite = async (req, res) => {
       });
     }
 
+    const { movieId } = req.body;
+
     if (!movieId) {
       return res.status(400).json({
         success: false,
@@ -74,7 +121,9 @@ export const updateFavorite = async (req, res) => {
       });
     }
 
-    const movieExists = await Movie.exists({ _id: movieId });
+    const movieExists = await Movie.exists({
+      _id: movieId,
+    });
 
     if (!movieExists) {
       return res.status(404).json({
@@ -83,26 +132,39 @@ export const updateFavorite = async (req, res) => {
       });
     }
 
-    const user = await clerkClient.users.getUser(userId);
-    const favorites = user.privateMetadata?.favorites ?? [];
+    const user = await clerkClient.users.getUser(
+      userId
+    );
 
-    const updatedFavorites = favorites.includes(movieId)
-      ? favorites.filter((id) => id !== movieId)
-      : [...favorites, movieId];
+    const favorites =
+      user.privateMetadata?.favorites ?? [];
 
-    await clerkClient.users.updateUserMetadata(userId, {
-      privateMetadata: {
-        ...user.privateMetadata,
-        favorites: updatedFavorites,
-      },
-    });
+    const updatedFavorites =
+      favorites.includes(movieId)
+        ? favorites.filter(
+            (id) => id !== movieId
+          )
+        : [...favorites, movieId];
+
+    await clerkClient.users.updateUserMetadata(
+      userId,
+      {
+        privateMetadata: {
+          ...user.privateMetadata,
+          favorites: updatedFavorites,
+        },
+      }
+    );
 
     return res.json({
       success: true,
       message: "Favorite movies updated.",
     });
   } catch (error) {
-    console.error("updateFavorite error:", error.message);
+    console.error(
+      "updateFavorite error:",
+      error.message
+    );
 
     return res.status(500).json({
       success: false,
@@ -111,7 +173,10 @@ export const updateFavorite = async (req, res) => {
   }
 };
 
-// Get favorite movies
+// ==========================================
+// GET FAVORITE MOVIES
+// ==========================================
+
 export const getFavorites = async (req, res) => {
   try {
     const userId = getAuthenticatedUserId(req);
@@ -123,11 +188,17 @@ export const getFavorites = async (req, res) => {
       });
     }
 
-    const user = await clerkClient.users.getUser(userId);
-    const favorites = user.privateMetadata?.favorites ?? [];
+    const user = await clerkClient.users.getUser(
+      userId
+    );
+
+    const favorites =
+      user.privateMetadata?.favorites ?? [];
 
     const movies = await Movie.find({
-      _id: { $in: favorites },
+      _id: {
+        $in: favorites,
+      },
     });
 
     return res.json({
@@ -135,7 +206,10 @@ export const getFavorites = async (req, res) => {
       movies,
     });
   } catch (error) {
-    console.error("getFavorites error:", error.message);
+    console.error(
+      "getFavorites error:",
+      error.message
+    );
 
     return res.status(500).json({
       success: false,
