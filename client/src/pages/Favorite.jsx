@@ -31,14 +31,29 @@ const Favorite = () => {
         </p>
       </div>
 
-      {/* Favorite Movies */}
+      {/* Favorite Movies - Responsive Grid */}
       {favoriteMovies.length > 0 ? (
-        <div className="flex flex-wrap gap-6 sm:gap-7 max-sm:justify-center">
+        <div
+          className="
+            grid
+            grid-cols-2
+            sm:grid-cols-3
+            md:grid-cols-4
+            lg:grid-cols-5
+            xl:grid-cols-6
+            gap-x-4
+            gap-y-8
+            sm:gap-6
+            items-start
+          "
+        >
           {favoriteMovies.map((movie) => (
-            <MovieCard
+            <div
               key={movie._id || movie.id || movie.tmdbId}
-              movie={movie}
-            />
+              className="w-full min-w-0"
+            >
+              <MovieCard movie={movie} />
+            </div>
           ))}
         </div>
       ) : (
