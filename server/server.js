@@ -12,10 +12,7 @@ import { serve } from "inngest/express";
 import connectDB from "./configs/db.js";
 
 // Inngest client and functions
-import {
-  inngest,
-  functions,
-} from "./inngest/index.js";
+import { inngest, functions } from "./inngest/index.js";
 
 // Routes
 import ticketRouter from "./routes/ticketRoutes.js";
@@ -87,7 +84,7 @@ const ensureDB = async (req, res, next) => {
   } catch (error) {
     console.error("Database unavailable:", error);
 
-    res.status(503).json({
+    return res.status(503).json({
       success: false,
       message: "Database temporarily unavailable",
     });
@@ -96,7 +93,9 @@ const ensureDB = async (req, res, next) => {
 
 /* ==================== STRIPE WEBHOOK ==================== */
 
-// Must remain before express.json().
+// Stripe requires the raw request body.
+// Keep this route BEFORE express.json().
+
 app.post(
   "/api/stripe/webhook",
   express.raw({ type: "application/json" }),
@@ -106,11 +105,21 @@ app.post(
 
 /* ==================== INNGEST ==================== */
 
-// Inngest must be accessible without Clerk
-// authentication or database middleware.
+// FIX:
+// Inngest requires the JSON request body for
+// syncing and executing functions.
 //
-// This endpoint handles Inngest registration,
-// event execution, and function requests.
+// Apply JSON parsing to the Inngest endpoint
+// before passing requests to the Inngest SDK.
+//
+// This route must remain before Clerk middleware.
+
+app.use(
+  "/api/inngest",
+  express.json({
+    limit: "2mb",
+  })
+);
 
 app.use(
   "/api/inngest",
@@ -122,7 +131,10 @@ app.use(
 
 /* ==================== MIDDLEWARE ==================== */
 
+// Clerk authentication middleware for other APIs.
 app.use(clerkMiddleware());
+
+// Parse JSON requests for remaining API routes.
 app.use(express.json());
 
 /* ==================== PUBLIC MOVIE DISCOVERY ==================== */
@@ -208,7 +220,7 @@ app.get("/", (req, res) => {
 /* ==================== 404 ==================== */
 
 app.use("/api", (req, res) => {
-  res.status(404).json({
+  return res.status(404).json({
     success: false,
     message:
       `API route not found: ${req.method} ${req.originalUrl}`,
@@ -216,6 +228,9 @@ app.use("/api", (req, res) => {
 });
 
 /* ==================== START SERVER ==================== */
+
+// Start the Express listener only when running locally.
+// Vercel handles serverless requests automatically.
 
 if (!process.env.VERCEL) {
   connectDB()
