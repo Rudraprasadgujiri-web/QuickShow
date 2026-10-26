@@ -1,24 +1,22 @@
 
 import express from "express";
 
+import {
+  verifyTicket,
+  checkInTicket,
+} from "../controllers/ticketController.js";
+
+import { protectAdmin } from "../middleware/auth.js";
+
 const ticketRouter = express.Router();
 
-// Ticket verification and check-in handlers
-// must be connected to the existing controller
-// after confirming its exported function names.
+// Only authenticated admins can access these routes
+ticketRouter.use(protectAdmin);
 
-ticketRouter.post("/verify", (req, res) => {
-  return res.status(501).json({
-    success: false,
-    message: "Ticket verification is not configured.",
-  });
-});
+// Verify QR ticket
+ticketRouter.post("/verify", verifyTicket);
 
-ticketRouter.post("/check-in", (req, res) => {
-  return res.status(501).json({
-    success: false,
-    message: "Ticket check-in is not configured.",
-  });
-});
+// Check in QR ticket
+ticketRouter.post("/check-in", checkInTicket);
 
 export default ticketRouter;

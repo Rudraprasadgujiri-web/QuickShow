@@ -81,25 +81,48 @@ const normalizeRecipients = (to) => {
   });
 };
 
-/* ================= CID IMAGE REPLACEMENT ================= */
+/* ================= IMAGE URL VALIDATION ================= */
 
-/*
- * Brevo's transactional email API supports
- * file attachments, but Nodemailer's CID
- * attachment syntax is not interchangeable
- * with Brevo's API attachment format.
- *
- * Replace matching CID image elements with
- * an attachment notice so the HTML doesn't
- * display a broken image.
- */
+const validateInlineImageUrl = (url) => {
+  if (!url) return null;
+
+  try {
+    const parsedUrl = new URL(url);
+
+    if (parsedUrl.protocol !== "https:") {
+      throw new Error(
+        "Inline email images require HTTPS."
+      );
+    }
+
+    if (parsedUrl.username || parsedUrl.password) {
+      throw new Error(
+        "Inline image URLs cannot contain credentials."
+      );
+    }
+
+    return parsedUrl.toString();
+  } catch (error) {
+    throw new Error(
+      `Invalid inline image URL: ${error.message}`
+    );
+  }
+};
+
+/* ================= CID IMAGE REPLACEMENT ================= */
 
 const replaceCidImage = (
   htmlContent,
   cid,
-  filename
+  filename,
+  inlineImageUrl = null
 ) => {
   if (!cid) return htmlContent;
+
+  const normalizedCid = String(cid)
+    .trim()
+    .replace(/^<|>$/g, "")
+    .toLowerCase();
 
   const safeFilename = escapeHtml(filename);
 
@@ -134,6 +157,10 @@ const replaceCidImage = (
     </div>
   `;
 
+  const validatedUrl = inlineImageUrl
+    ? validateInlineImageUrl(inlineImageUrl)
+    : null;
+
   return htmlContent.replace(
     /<img\b[^>]*>/gi,
     (imageTag) => {
@@ -143,16 +170,24 @@ const replaceCidImage = (
 
       if (!srcMatch) return imageTag;
 
-      const src = srcMatch[2].trim();
+      const src = srcMatch[2]
+        .trim()
+        .toLowerCase();
 
-      if (
-        src.toLowerCase() ===
-        `cid:${String(cid).trim()}`.toLowerCase()
-      ) {
+      if (src !== `cid:${normalizedCid}`) {
+        return imageTag;
+      }
+
+      if (!validatedUrl) {
         return notice;
       }
 
-      return imageTag;
+      const safeUrl = escapeHtml(validatedUrl);
+
+      return imageTag.replace(
+        srcMatch[0],
+        `src="${safeUrl}"`
+      );
     }
   );
 };
@@ -228,7 +263,8 @@ const sendEmail = async ({
       htmlContent = replaceCidImage(
         htmlContent,
         attachment.cid,
-        attachment.filename
+        attachment.filename,
+        attachment.inlineImageUrl || null
       );
     }
   }
@@ -309,8 +345,7 @@ const sendEmail = async ({
         );
 
         error.statusCode = 401;
-        error.code =
-          "BREVO_IP_NOT_AUTHORIZED";
+        error.code = "BREVO_IP_NOT_AUTHORIZED";
 
         throw error;
       }
@@ -338,9 +373,7 @@ const sendEmail = async ({
       messageId: result.messageId || null,
     };
   } catch (error) {
-    if (
-      error.name === "AbortError"
-    ) {
+    if (error.name === "AbortError") {
       const timeoutError = new Error(
         "Brevo email request timed out after 20 seconds."
       );
