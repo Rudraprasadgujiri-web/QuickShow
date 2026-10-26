@@ -68,6 +68,23 @@ const movieSchema = new mongoose.Schema(
       default: 0,
     },
 
+    // Indian movie certification from TMDB or
+    // a verified CBFC record.
+    // Empty means certification is unavailable.
+    certification: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+
+    // Country associated with the certification.
+    certificationCountry: {
+      type: String,
+      default: "",
+      trim: true,
+      uppercase: true,
+    },
+
     isListed: {
       type: Boolean,
       default: true,
@@ -80,11 +97,12 @@ const movieSchema = new mongoose.Schema(
       sparse: true,
       index: true,
     },
+
     isArchived: {
-  type: Boolean,
-  default: false,
-  index: true,
-},
+      type: Boolean,
+      default: false,
+      index: true,
+    },
   },
   { timestamps: true }
 );

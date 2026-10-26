@@ -56,6 +56,34 @@ const getImageUrl = (path, base) => {
     : `${base}${path}`;
 };
 
+// Display only a certification explicitly supplied by the movie API.
+// TMDB vote ratings are not Indian CBFC age certificates.
+const getCertification = (movie) => {
+  const raw =
+    movie?.certification ??
+    movie?.cbfcCertificate ??
+    movie?.cbfcCertification ??
+    movie?.ageCertification ??
+    movie?.ageRating ??
+    movie?.certificate;
+
+  if (typeof raw !== "string") return null;
+
+  const value = raw.trim().toUpperCase().replace(/\s+/g, " ");
+  const normalized = value.replace(/[^A-Z0-9]/g, "");
+  const certificates = {
+    U: "U",
+    UA: "UA",
+    UA7: "UA 7+",
+    UA13: "UA 13+",
+    UA16: "UA 16+",
+    A: "A",
+    S: "S",
+  };
+
+  return certificates[normalized] || null;
+};
+
 const MovieDetails = () => {
   const navigate = useNavigate();
   const { id } = useParams();
@@ -329,6 +357,8 @@ const MovieDetails = () => {
   const releaseYear = movie?.release_date
     ? movie.release_date.split("-")[0]
     : "N/A";
+
+  const certification = getCertification(movie);
 
   const rating = Number(movie?.vote_average);
 
@@ -620,6 +650,16 @@ const MovieDetails = () => {
               <span>
                 {genres.join(", ") ||
                   "Genre unavailable"}
+              </span>
+
+              <span>•</span>
+
+              <span
+                className="rounded-md border border-white/25 bg-white/10 px-2.5 py-1 text-xs font-bold text-white"
+                title={certification ? `CBFC certificate: ${certification}` : "CBFC certification not available"}
+                aria-label={certification ? `Movie certification ${certification}` : "Movie certification not listed"}
+              >
+                {certification || "Certificate not listed"}
               </span>
 
               <span>•</span>

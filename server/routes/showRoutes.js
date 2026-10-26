@@ -17,32 +17,30 @@ const showRouter = express.Router();
    PUBLIC MOVIE ROUTES
 ========================================== */
 
-// Search movies from TMDB
+// Search movies using TMDB
 showRouter.get("/search", searchMovies);
 
-// Currently playing movies in India
+// Now Playing movies in India
 showRouter.get("/now-playing", getNowPlayingMovies);
 
-// Coming Soon movies in India
+// Upcoming movies in India
 showRouter.get("/upcoming", getUpcomingMovies);
 
-// Scheduled movie shows
+// Active scheduled movie shows
 showRouter.get("/all", getShows);
 
 /* ==========================================
    ADMIN ROUTES
 ========================================== */
 
-// Only admins can add movie shows
+// Only admins can add shows
 showRouter.post("/add", protectAdmin, addShow);
 
 /* ==========================================
    MOVIE DETAILS
 ========================================== */
 
-// IMPORTANT:
-// Keep the dynamic route AFTER all static routes.
-// Otherwise /upcoming may be treated as a movie ID.
+// Dynamic route must remain last
 showRouter.get("/:movieId", getShow);
 
 export default showRouter;

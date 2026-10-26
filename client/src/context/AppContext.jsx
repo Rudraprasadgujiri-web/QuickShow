@@ -13,7 +13,7 @@ import axios from "axios";
 import { useAuth, useUser } from "@clerk/clerk-react";
 import { useNavigate } from "react-router-dom";
 
-axios.defaults.baseURL = import.meta.env.VITE_BASE_URL;
+axios.defaults.baseURL = (import.meta.env.VITE_BASE_URL || "http://localhost:5000").replace(/\/$/, "");
 
 export const AppContext = createContext(null);
 
@@ -125,8 +125,13 @@ const normalizeMovie = (movie) => {
       movie.name ||
       "Untitled",
 
-    poster_path: movie.poster_path || null,
-    backdrop_path: movie.backdrop_path || null,
+    poster_path: movie.poster_path || movie.posterPath || null,
+    backdrop_path: movie.backdrop_path || movie.backdropPath || null,
+    genre_ids: Array.isArray(movie.genre_ids)
+      ? movie.genre_ids
+      : Array.isArray(movie.genres)
+        ? movie.genres.map((genre) => genre?.id).filter(Boolean)
+        : [],
 
     genres: Array.isArray(movie.genres)
       ? movie.genres
@@ -209,9 +214,9 @@ const getReleaseTimestamp = (movie) => {
 
   if (!releaseDate) return NaN;
 
-  return new Date(
-    `${String(releaseDate).slice(0, 10)}T00:00:00`
-  ).getTime();
+  const date = String(releaseDate).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return NaN;
+  return new Date(`${date}T00:00:00`).getTime();
 };
 
 // ==========================================
@@ -652,8 +657,7 @@ export const AppProvider = ({ children }) => {
 
       setShowsError(message);
 
-      // Preserve previously loaded shows
-      // during temporary network failures.
+      // Preserve previously loaded shows during temporary network failures.
     } finally {
       setShowsLoading(false);
     }
@@ -787,7 +791,7 @@ export const AppProvider = ({ children }) => {
               ? data.upcomingMovies
               : [];
 
-        // Include movies releasing today.
+        // Include movies releasing today in the viewer's local date.
         const today = new Date();
         today.setHours(0, 0, 0, 0);
 
@@ -939,15 +943,16 @@ export const AppProvider = ({ children }) => {
     fetchUpcomingMovies();
   }, [fetchUpcomingMovies]);
 
-  // Refresh admin-added shows when a user
-  // returns to the website tab.
+  // Refresh showtimes and upcoming releases when the tab becomes active.
   useEffect(() => {
+    let lastRefresh = 0;
     const refreshOnReturn = () => {
-      if (
-        document.visibilityState === "visible"
-      ) {
-        fetchShows();
-      }
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastRefresh < 30000) return;
+      lastRefresh = now;
+      fetchShows();
+      fetchUpcomingMovies();
     };
 
     window.addEventListener(
@@ -971,7 +976,7 @@ export const AppProvider = ({ children }) => {
         refreshOnReturn
       );
     };
-  }, [fetchShows]);
+  }, [fetchShows, fetchUpcomingMovies]);
 
   useEffect(() => {
     if (!isAuthLoaded || !isUserLoaded) {

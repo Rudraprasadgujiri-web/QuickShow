@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -15,6 +16,9 @@ import {
   MapPin,
   Languages,
   MonitorPlay,
+  RefreshCw,
+  CalendarDays,
+  Ticket,
 } from "lucide-react";
 import BlurCircle from "../components/BlurCircle";
 import toast from "react-hot-toast";
@@ -76,12 +80,14 @@ const getDateKey = (value) => {
     return "";
   }
 
-  return new Intl.DateTimeFormat("en-CA", {
+  const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Kolkata",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(date);
+  }).formatToParts(date);
+  const read = (type) => parts.find((part) => part.type === type)?.value || "";
+  return `${read("year")}-${read("month")}-${read("day")}`;
 };
 
 const getTimeLabel = (value) => {
@@ -162,6 +168,12 @@ const SeatLayout = () => {
   const [selectedTime, setSelectedTime] = useState(null);
   const [selectedSeats, setSelectedSeats] = useState([]);
   const [occupiedSeats, setOccupiedSeats] = useState([]);
+  const [confirmedSeats, setConfirmedSeats] = useState([]);
+  const [heldSeats, setHeldSeats] = useState([]);
+  const [availabilityError, setAvailabilityError] = useState(false);
+  const [availabilityReady, setAvailabilityReady] = useState(false);
+  const availabilityRequest = useRef(0);
+  const [currentTime, setCurrentTime] = useState(Date.now());
   const [isBooking, setIsBooking] = useState(false);
   const [seatsLoading, setSeatsLoading] = useState(false);
 
@@ -203,6 +215,16 @@ const SeatLayout = () => {
   useEffect(() => {
     getShow();
   }, [getShow]);
+
+  useEffect(() => {
+    const refreshClock = () => setCurrentTime(Date.now());
+    const interval = window.setInterval(refreshClock, 30000);
+    window.addEventListener("focus", refreshClock);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshClock);
+    };
+  }, []);
 
   // NORMALIZE SHOWTIMES
   const showtimes = useMemo(() => {
@@ -277,13 +299,13 @@ const SeatLayout = () => {
           item.showId &&
           item.dateKey === date &&
           (item.timestamp === null ||
-            item.timestamp > Date.now())
+            item.timestamp > currentTime)
       )
       .sort(
         (a, b) =>
           (a.timestamp || 0) - (b.timestamp || 0)
       );
-  }, [show, date]);
+  }, [show, date, currentTime]);
 
   // FILTER BY SCREENING, LANGUAGE AND FORMAT
   const availableShowtimes = useMemo(() => {
@@ -369,81 +391,81 @@ const SeatLayout = () => {
   );
 
   // FETCH OCCUPIED AND HELD SEATS
-  const getOccupiedSeats = useCallback(async () => {
+  const getOccupiedSeats = useCallback(async ({ silent = false } = {}) => {
     if (!selectedTime?.showId) return;
-
-    setSeatsLoading(true);
+    const requestId = ++availabilityRequest.current;
+    if (!silent) setSeatsLoading(true);
 
     try {
       const token = user ? await getToken() : null;
-
       const config = token
-        ? {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          }
+        ? { headers: { Authorization: `Bearer ${token}` } }
         : {};
-
       const { data } = await axios.get(
-        `/api/booking/seats/${encodeURIComponent(
-          selectedTime.showId
-        )}`,
+        `/api/booking/seats/${encodeURIComponent(selectedTime.showId)}`,
         config
       );
+      if (requestId !== availabilityRequest.current) return;
+      if (!data.success) throw new Error(data.message || "Unable to load seats");
 
-      if (!data.success) {
-        toast.error(
-          data.message || "Unable to load seat availability"
-        );
-        return;
-      }
-
-      const confirmedSeats = data.confirmedSeats || [];
-      const heldSeats = data.heldSeats || [];
-      const myHeldSeats = data.myHeldSeats || [];
-
-      const unavailableSeats = [
-        ...new Set([
-          ...confirmedSeats,
-          ...heldSeats.filter(
-            (seat) => !myHeldSeats.includes(seat)
-          ),
-        ]),
-      ];
-
-      setOccupiedSeats(unavailableSeats);
-
-      setSelectedSeats((previous) =>
-        previous.filter(
-          (seat) => !unavailableSeats.includes(seat)
-        )
-      );
+      const booked = Array.isArray(data.confirmedSeats)
+        ? data.confirmedSeats : Array.isArray(data.occupiedSeats)
+          ? data.occupiedSeats : [];
+      const held = Array.isArray(data.heldSeats) ? data.heldSeats : [];
+      const mine = Array.isArray(data.myHeldSeats) ? data.myHeldSeats : [];
+      const otherHolds = held.filter((seat) => !mine.includes(seat));
+      const unavailable = [...new Set([...booked, ...otherHolds])];
+      setConfirmedSeats(booked);
+      setHeldSeats(otherHolds);
+      setOccupiedSeats(unavailable);
+      setSelectedSeats((previous) => previous.filter((seat) => !unavailable.includes(seat)));
+      setAvailabilityError(false);
+      setAvailabilityReady(true);
     } catch (error) {
-      console.error(
-        "Get occupied seats error:",
-        error.response?.data || error.message
-      );
-
-      toast.error("Unable to load seat availability");
+      if (requestId !== availabilityRequest.current) return;
+      console.error("Seat availability error:", error);
+      setAvailabilityError(true);
+      setAvailabilityReady(false);
+      setSelectedSeats([]);
+      if (!silent) toast.error(error.response?.data?.message || error.message || "Unable to load seat availability");
     } finally {
-      setSeatsLoading(false);
+      if (requestId === availabilityRequest.current) setSeatsLoading(false);
     }
   }, [axios, getToken, selectedTime?.showId, user]);
 
   useEffect(() => {
+    availabilityRequest.current += 1;
     setSelectedSeats([]);
     setOccupiedSeats([]);
-
-    if (selectedTime?.showId) {
-      getOccupiedSeats();
-    }
+    setConfirmedSeats([]);
+    setHeldSeats([]);
+    setAvailabilityError(false);
+    setAvailabilityReady(false);
+    if (!selectedTime?.showId) return;
+    getOccupiedSeats();
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        getOccupiedSeats({ silent: true });
+      }
+    }, 20000);
+    const onFocus = () => getOccupiedSeats({ silent: true });
+    window.addEventListener("focus", onFocus);
+    return () => {
+      availabilityRequest.current += 1;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
   }, [selectedTime?.showId, getOccupiedSeats]);
 
   // SELECT OR DESELECT SEAT
   const handleSeatClick = (seatId) => {
     if (!selectedTime) {
       toast.error("Please select a showtime first");
+      return;
+    }
+
+    if (!availabilityReady || availabilityError || seatsLoading || isBooking) {
+      toast.error("Seat availability is updating. Please wait.");
       return;
     }
 
@@ -477,6 +499,8 @@ const SeatLayout = () => {
 
           const isSelected = selectedSeats.includes(seatId);
           const isOccupied = occupiedSeats.includes(seatId);
+          const isBooked = confirmedSeats.includes(seatId);
+          const isHeld = heldSeats.includes(seatId);
 
           const seat = getSeatDetails(
             seatId,
@@ -493,6 +517,8 @@ const SeatLayout = () => {
               type="button"
               disabled={
                 isOccupied ||
+                !availabilityReady ||
+                availabilityError ||
                 isBooking ||
                 seatsLoading ||
                 !selectedTime
@@ -504,7 +530,7 @@ const SeatLayout = () => {
                 seat.price === null
                   ? "price unavailable"
                   : formatINR(seat.price)
-              }${isOccupied ? ", unavailable" : ""}`}
+              }${isBooked ? ", booked" : isHeld ? ", temporarily held" : isOccupied ? ", unavailable" : ""}`}
               title={`${seat.category} - ${
                 seat.price === null
                   ? "Price unavailable"
@@ -529,7 +555,7 @@ const SeatLayout = () => {
 
   // HOLD SEATS AND CREATE BOOKING
   const bookTickets = async () => {
-    if (isBooking || seatsLoading) return;
+    if (isBooking || seatsLoading || !availabilityReady || availabilityError) return;
 
     if (!user) {
       toast.error("Please log in to proceed");
@@ -550,6 +576,11 @@ const SeatLayout = () => {
       toast.error(
         "Ticket pricing is unavailable. Please try another show."
       );
+      return;
+    }
+
+    if (selectedTime.timestamp !== null && selectedTime.timestamp <= Date.now()) {
+      toast.error("This showtime has expired. Please select another show.");
       return;
     }
 
@@ -742,9 +773,28 @@ const SeatLayout = () => {
         <BlurCircle top="-100px" left="-100px" />
         <BlurCircle bottom="0" right="0" />
 
-        <h1 className="mb-4 text-2xl font-semibold">
+        <h1 className="mb-2 text-2xl font-semibold">
           Select Your Seats
         </h1>
+        <p className="mb-5 text-center text-xs text-gray-400">
+          Choose up to 5 seats. Availability refreshes automatically every 20 seconds.
+        </p>
+        {selectedTime && (
+          <div className="mb-5 flex flex-wrap items-center justify-center gap-3 text-xs text-gray-300">
+            <span className="flex items-center gap-1"><CalendarDays size={14} />{selectedTime.dateKey}</span>
+            <span className="flex items-center gap-1"><ClockIcon size={14} />{selectedTime.time}</span>
+            <span className="flex items-center gap-1"><MapPin size={14} />{selectedTime.theatre || "Theatre not specified"}</span>
+          </div>
+        )}
+        {selectedTime && (
+          <div className="mb-5 flex items-center gap-3">
+            <button type="button" onClick={() => getOccupiedSeats()} disabled={seatsLoading || isBooking}
+              className="flex items-center gap-2 rounded-lg border border-white/20 px-3 py-2 text-xs disabled:opacity-50">
+              <RefreshCw size={14} className={seatsLoading ? "animate-spin" : ""} /> Refresh seats
+            </button>
+            {availabilityError && <span className="text-xs text-amber-300">Availability unavailable — retry to select seats.</span>}
+          </div>
+        )}
 
         <img
           src={assets.screenImage}
@@ -812,13 +862,17 @@ const SeatLayout = () => {
 
           <div className="flex items-center gap-2">
             <span className="h-4 w-4 rounded bg-gray-700" />
-            Unavailable
+            Booked
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="h-4 w-4 rounded border border-amber-500 bg-amber-500/30" />
+            Temporarily held
           </div>
         </div>
 
         {/* BOOKING SUMMARY */}
         <div className="mt-8 w-full max-w-md rounded-xl border border-white/10 bg-white/5 p-5">
-          <h3 className="mb-4 font-semibold">
+          <h3 className="mb-4 flex items-center gap-2 font-semibold"><Ticket size={17} className="text-primary" />
             Booking Summary
           </h3>
 

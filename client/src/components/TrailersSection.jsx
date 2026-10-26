@@ -33,6 +33,74 @@ const INDIAN_LANGUAGES = new Set([
   "gu", // Gujarati
 ]);
 
+// Prefer higher-resolution thumbnails when the source supports them.
+// YouTube thumbnails can use maxresdefault, then fall back to hqdefault.
+// TMDB images can use w1280 (backdrops) or original for other image sizes.
+const getThumbnailCandidates = (trailer) => {
+  const raw = String(trailer?.image || "").trim();
+  if (!raw) return ["/placeholder.png"];
+
+  const youtubeMatch = raw.match(
+    /(?:img\.youtube\.com|i\.ytimg\.com)\/vi\/([^/?]+)\//i
+  );
+
+  if (youtubeMatch) {
+    const id = youtubeMatch[1];
+    return [
+      `https://i.ytimg.com/vi/${id}/maxresdefault.jpg`,
+      `https://i.ytimg.com/vi/${id}/sddefault.jpg`,
+      `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+      raw,
+      "/placeholder.png",
+    ];
+  }
+
+  const tmdbMatch = raw.match(
+    /^(https?:\/\/image\.tmdb\.org\/t\/p\/)\w+\/(.+)$/i
+  );
+  if (tmdbMatch) {
+    return [
+      `${tmdbMatch[1]}original/${tmdbMatch[2]}`,
+      raw,
+      "/placeholder.png",
+    ];
+  }
+
+  if (raw.startsWith("/")) {
+    return [
+      `https://image.tmdb.org/t/p/original${raw}`,
+      "/placeholder.png",
+    ];
+  }
+
+  return [raw, "/placeholder.png"];
+};
+
+const TrailerThumbnail = ({ trailer }) => {
+  const candidates = getThumbnailCandidates(trailer);
+  const [imageIndex, setImageIndex] = useState(0);
+
+  useEffect(() => {
+    setImageIndex(0);
+  }, [trailer.image]);
+
+  return (
+    <img
+      src={candidates[imageIndex] || "/placeholder.png"}
+      alt={`${trailer.title} trailer`}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => {
+        setImageIndex((current) =>
+          Math.min(current + 1, candidates.length - 1)
+        );
+      }}
+      className="h-full w-full object-cover object-center brightness-90 transition-all duration-300 group-hover:brightness-100"
+    />
+  );
+};
+
 // Format date
 const formatDate = (date) =>
   date.toISOString().split("T")[0];
@@ -401,19 +469,7 @@ const TrailersSection = () => {
                     }
                   `}
                 >
-                  <img
-                    src={trailer.image}
-                    alt={`${trailer.title} trailer`}
-                    loading="lazy"
-                    className="
-                      h-full w-full
-                      object-cover
-                      brightness-75
-                      transition-all
-                      duration-300
-                      group-hover:brightness-100
-                    "
-                  />
+                  <TrailerThumbnail trailer={trailer} />
 
                   <PlayCircleIcon
                     strokeWidth={1.6}

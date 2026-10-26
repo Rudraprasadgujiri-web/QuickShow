@@ -1,5 +1,6 @@
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import MovieCard from "../components/MovieCard";
 import BlurCircle from "../components/BlurCircle";
 import { useAppContext } from "../context/AppContext";
@@ -8,21 +9,133 @@ import {
   CalendarDays,
   Film,
   ArrowRight,
+  Search,
+  X,
+  SlidersHorizontal,
+  RotateCcw,
+  ChevronDown,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+
+/* ==========================================
+   FILTER OPTIONS
+========================================== */
+
+const LANGUAGES = {
+  hindi: "hi",
+  marathi: "mr",
+  telugu: "te",
+  tamil: "ta",
+  malayalam: "ml",
+  kannada: "kn",
+  bengali: "bn",
+  bangla: "bn",
+  punjabi: "pa",
+  gujarati: "gu",
+  english: "en",
+  odia: "or",
+  oriya: "or",
+};
+
+const LANGUAGE_OPTIONS = [
+  ["", "All Languages"],
+  ["hi", "Hindi"],
+  ["mr", "Marathi"],
+  ["en", "English"],
+  ["te", "Telugu"],
+  ["ta", "Tamil"],
+  ["ml", "Malayalam"],
+  ["kn", "Kannada"],
+  ["bn", "Bengali"],
+  ["pa", "Punjabi"],
+  ["gu", "Gujarati"],
+  ["or", "Odia"],
+];
+
+const GENRE_IDS = {
+  action: 28,
+  adventure: 12,
+  animation: 16,
+  comedy: 35,
+  crime: 80,
+  documentary: 99,
+  drama: 18,
+  family: 10751,
+  fantasy: 14,
+  history: 36,
+  horror: 27,
+  music: 10402,
+  mystery: 9648,
+  romance: 10749,
+  "science fiction": 878,
+  thriller: 53,
+  war: 10752,
+  western: 37,
+};
+
+const GENRE_ALIASES = {
+  romantic: "romance",
+  "romantic comedy": "romance",
+  "sci-fi": "science fiction",
+  scifi: "science fiction",
+  scary: "horror",
+  funny: "comedy",
+};
+
+const GENRE_OPTIONS = [
+  ["", "All Genres"],
+  ...Object.keys(GENRE_IDS).map((genre) => [
+    genre,
+    genre
+      .split(" ")
+      .map((word) => word[0].toUpperCase() + word.slice(1))
+      .join(" "),
+  ]),
+];
+
+const FORMAT_OPTIONS = [
+  ["", "All Formats"],
+  ["2D", "2D"],
+  ["3D", "3D"],
+  ["IMAX", "IMAX"],
+  ["4DX", "4DX"],
+  ["4K", "4K"],
+];
+
+const SORT_OPTIONS = [
+  ["default", "Recommended"],
+  ["rating", "Highest Rated"],
+  ["popular", "Most Popular"],
+  ["latest", "Latest Release"],
+  ["oldest", "Oldest Release"],
+  ["az", "Title: A to Z"],
+];
+
+/* ==========================================
+   GENERAL HELPERS
+========================================== */
+
+const normalize = (value) =>
+  String(value ?? "")
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, " ");
+
+const escapeRegex = (value) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const wordRegex = (value) =>
+  new RegExp(
+    `\\b${escapeRegex(value).replace(/\s+/g, "\\s+")}\\b`,
+    "i"
+  );
 
 const getMovieId = (movie) =>
   movie?._id ?? movie?.id ?? movie?.tmdbId;
 
 const getMovieFromItem = (item) => {
-  if (!item || typeof item !== "object") {
-    return null;
-  }
+  if (!item || typeof item !== "object") return null;
 
-  if (
-    item.movie &&
-    typeof item.movie === "object"
-  ) {
+  if (item.movie && typeof item.movie === "object") {
     return item.movie;
   }
 
@@ -37,107 +150,505 @@ const isVisibleMovie = (movie) =>
   Boolean(getMovieId(movie));
 
 const getReleaseTime = (movie) => {
-  const releaseDate =
-    movie?.release_date ||
-    movie?.releaseDate;
+  const date = movie?.release_date || movie?.releaseDate;
+  if (!date) return NaN;
 
-  if (!releaseDate) return NaN;
-
-  return new Date(
-    `${String(releaseDate).slice(0, 10)}T00:00:00`
-  ).getTime();
+  return new Date(`${String(date).slice(0, 10)}T00:00:00`).getTime();
 };
 
+const getTodayStart = () => {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return today.getTime();
+};
+
+const getPosterUrl = (movie) => {
+  const raw = movie.poster_path || movie.posterPath || movie.poster;
+
+  if (!raw) return "/placeholder.png";
+
+  if (/^https?:\/\//i.test(raw)) return raw;
+
+  return `https://image.tmdb.org/t/p/w780/${String(raw).replace(/^\/+/, "")}`;
+};
+
+const formatReleaseDate = (date) => {
+  if (!date) return "Date to be announced";
+
+  const parsed = new Date(date);
+
+  if (Number.isNaN(parsed.getTime())) {
+    return "Date to be announced";
+  }
+
+  return parsed.toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+};
+
+/* ==========================================
+   NATURAL LANGUAGE SEARCH
+========================================== */
+
+const parseSearch = (value) => {
+  const query = normalize(value);
+
+  if (!query) {
+    return {
+      language: "",
+      genre: "",
+      title: "",
+      upcoming: false,
+      now: false,
+    };
+  }
+
+  const languageEntry = Object.entries(LANGUAGES).find(
+    ([name]) => wordRegex(name).test(query)
+  );
+
+  const genreNames = [
+    ...Object.keys(GENRE_ALIASES),
+    ...Object.keys(GENRE_IDS),
+  ].sort((a, b) => b.length - a.length);
+
+  const genreMatch = genreNames.find((name) =>
+    wordRegex(name).test(query)
+  );
+
+  const genre = genreMatch
+    ? GENRE_ALIASES[genreMatch] || genreMatch
+    : "";
+
+  const upcoming =
+    /\b(upcoming|coming soon|future releases?)\b/i.test(query);
+
+  const now =
+    /\b(now showing|currently showing|now playing|bookable|in theatres|in theaters)\b/i.test(query);
+
+  let title = query;
+
+  const removePhrases = [
+    "show me",
+    "find me",
+    "search for",
+    "looking for",
+    "please",
+    "movies",
+    "movie",
+    "films",
+    "film",
+    "cinema",
+    "language",
+    "all",
+    "some",
+    "latest",
+    "new",
+    "upcoming",
+    "coming soon",
+    "future release",
+    "future releases",
+    "now showing",
+    "currently showing",
+    "now playing",
+    "bookable",
+    "in theatres",
+    "in theaters",
+  ];
+
+  if (languageEntry) removePhrases.push(languageEntry[0]);
+  if (genreMatch) removePhrases.push(genreMatch);
+
+  for (const phrase of removePhrases.sort(
+    (a, b) => b.length - a.length
+  )) {
+    title = title.replace(
+      new RegExp(wordRegex(phrase).source, "gi"),
+      " "
+    );
+  }
+
+  title = normalize(
+    title.replace(/\b(the|a|an|in|of|with|for|from)\b/gi, " ")
+  );
+
+  return {
+    language: languageEntry?.[1] || "",
+    genre,
+    title,
+    upcoming,
+    now,
+  };
+};
+
+/* ==========================================
+   SEARCH AND FILTER MATCHING
+========================================== */
+
+const matchesMovie = (movie, filters, scheduledLanguages = []) => {
+  if (filters.language) {
+    const movieLanguages = [
+      movie.original_language,
+      movie.originalLanguage,
+      movie.language,
+      ...(Array.isArray(movie.languages) ? movie.languages : []),
+      ...scheduledLanguages,
+    ]
+      .filter(Boolean)
+      .map(normalize)
+      .map((value) => LANGUAGES[value] || value);
+
+    if (!movieLanguages.includes(filters.language)) {
+      return false;
+    }
+  }
+
+  if (filters.genre) {
+    const targetId = GENRE_IDS[filters.genre];
+
+    const ids = [
+      ...(Array.isArray(movie.genre_ids) ? movie.genre_ids : []),
+      ...(Array.isArray(movie.genres)
+        ? movie.genres.map((genre) =>
+            typeof genre === "object" ? genre?.id : genre
+          )
+        : []),
+    ]
+      .map(Number)
+      .filter(Number.isFinite);
+
+    const names = (Array.isArray(movie.genres) ? movie.genres : [])
+      .map((genre) =>
+        typeof genre === "string" ? genre : genre?.name
+      )
+      .filter(Boolean)
+      .map(normalize);
+
+    if (
+      !ids.includes(targetId) &&
+      !names.some((name) => name.includes(filters.genre))
+    ) {
+      return false;
+    }
+  }
+
+  if (filters.title) {
+    const title = normalize(movie.title);
+    const originalTitle = normalize(
+      movie.original_title || movie.originalTitle
+    );
+
+    if (
+      !filters.title.split(" ").every(
+        (word) =>
+          title.includes(word) ||
+          originalTitle.includes(word)
+      )
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+const sortMovies = (movies, sortBy, upcoming = false) => {
+  const result = [...movies];
+
+  switch (sortBy) {
+    case "rating":
+      return result.sort(
+        (a, b) =>
+          Number(b.vote_average || 0) -
+          Number(a.vote_average || 0)
+      );
+
+    case "popular":
+      return result.sort(
+        (a, b) =>
+          Number(b.popularity || 0) -
+          Number(a.popularity || 0)
+      );
+
+    case "latest":
+      return result.sort(
+        (a, b) =>
+          (getReleaseTime(b) || 0) -
+          (getReleaseTime(a) || 0)
+      );
+
+    case "oldest":
+      return result.sort(
+        (a, b) =>
+          (getReleaseTime(a) || 0) -
+          (getReleaseTime(b) || 0)
+      );
+
+    case "az":
+      return result.sort((a, b) =>
+        String(a.title || "").localeCompare(String(b.title || ""))
+      );
+
+    default:
+      return upcoming
+        ? result.sort(
+            (a, b) =>
+              (getReleaseTime(a) || 0) -
+              (getReleaseTime(b) || 0)
+          )
+        : result;
+  }
+};
+
+/* ==========================================
+   FILTER SELECT COMPONENT
+========================================== */
+
+const FilterSelect = ({ label, value, options, onChange }) => (
+  <label className="flex min-w-0 flex-col gap-2">
+    <span className="text-xs font-semibold text-gray-300">
+      {label}
+    </span>
+
+    <div className="relative">
+      <select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full appearance-none rounded-xl border border-white/15 bg-[#191920] px-4 py-3 pr-9 text-sm text-white outline-none transition focus:border-primary"
+      >
+        {options.map(([optionValue, optionLabel]) => (
+          <option
+            key={optionValue}
+            value={optionValue}
+            className="bg-[#191920]"
+          >
+            {optionLabel}
+          </option>
+        ))}
+      </select>
+
+      <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+    </div>
+  </label>
+);
+
+/* ==========================================
+   COMING SOON MOVIE CARD
+========================================== */
+
+const ComingSoonCard = ({ movie }) => (
+  <div className="group min-w-0">
+    <div className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-white/10 bg-[#17171d]">
+      <img
+        src={getPosterUrl(movie)}
+        width={780}
+        height={1170}
+        decoding="async"
+        loading="lazy"
+        alt={`${movie.title} poster`}
+        className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+        onError={(event) => {
+          event.currentTarget.onerror = null;
+          event.currentTarget.src = "/placeholder.png";
+        }}
+      />
+
+      <span className="absolute left-3 top-3 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-lg">
+        Coming Soon
+      </span>
+    </div>
+
+    <div className="mt-4">
+      <h3 className="line-clamp-2 text-base font-semibold text-white">
+        {movie.title}
+      </h3>
+
+      <p className="mt-2 flex items-center gap-2 text-sm text-gray-400">
+        <CalendarDays className="h-4 w-4 text-primary" />
+        {formatReleaseDate(movie.release_date || movie.releaseDate)}
+      </p>
+
+      <span className="mt-3 inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-2 text-xs font-semibold text-primary">
+        <Film className="h-4 w-4" />
+        Coming Soon
+      </span>
+    </div>
+  </div>
+);
+
+/* ==========================================
+   MAIN MOVIES PAGE
+========================================== */
+
 const Movies = () => {
-  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const {
     cityShows = [],
     shows = [],
     upcomingMovies = [],
     selectedLocation,
-    image_base_url = "",
   } = useAppContext();
 
-  const city = selectedLocation?.city || "your city";
+  const city = selectedLocation?.city || "Mumbai";
+  const searchQuery = searchParams.get("q") || "";
 
-  const [activeSection, setActiveSection] =
-    useState("now");
+  const [inputValue, setInputValue] = useState(searchQuery);
+  const [showFilters, setShowFilters] = useState(false);
 
-  // ==========================================
-  // NOW SHOWING MOVIES
-  // ==========================================
+  const [languageFilter, setLanguageFilter] = useState("");
+  const [genreFilter, setGenreFilter] = useState("");
+  const [formatFilter, setFormatFilter] = useState("");
+  const [sortBy, setSortBy] = useState("default");
 
-  const nowShowingMovies = useMemo(() => {
+  useEffect(() => {
+    setInputValue(searchQuery);
+  }, [searchQuery]);
+
+  const intent = useMemo(
+    () => parseSearch(searchQuery),
+    [searchQuery]
+  );
+
+  const activeSection = ["upcoming", "coming-soon"].includes(
+    searchParams.get("tab")
+  )
+    ? "upcoming"
+    : "now";
+
+  const isSearching = Boolean(searchQuery.trim());
+
+  const activeFilterCount = [
+    languageFilter,
+    genreFilter,
+    formatFilter,
+    sortBy !== "default" ? sortBy : "",
+  ].filter(Boolean).length;
+
+  /* ========================================
+     URL PARAMETER HELPERS
+  ======================================== */
+
+  const updateParams = (updates) => {
+    const next = new URLSearchParams(searchParams);
+
+    for (const [key, value] of Object.entries(updates)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+
+    setSearchParams(next, {
+      preventScrollReset: true,
+    });
+  };
+
+  const setActiveSection = (section) => {
+    updateParams({
+      tab: section === "upcoming" ? "coming-soon" : "",
+    });
+
+    window.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
+  };
+
+  const clearFilters = () => {
+    setLanguageFilter("");
+    setGenreFilter("");
+    setFormatFilter("");
+    setSortBy("default");
+  };
+
+  /* ========================================
+     ACTIVE SCHEDULED MOVIES
+  ======================================== */
+
+  const scheduledData = useMemo(() => {
     const uniqueMovies = new Map();
-    const now = Date.now();
-    const selectedCity = city.trim().toLowerCase();
+    const languagesByMovie = new Map();
+    const formatsByMovie = new Map();
 
-    // Prefer city-specific shows when available.
-    // Otherwise inspect the general show collection.
-    const records =
-      Array.isArray(cityShows) &&
-      cityShows.length > 0
-        ? cityShows
-        : Array.isArray(shows)
-          ? shows
-          : [];
+    const now = Date.now();
+    const selectedCity = normalize(city);
+
+    // Use scheduled show records only.
+    // Never use TMDB movies to imply booking availability.
+    const records = Array.isArray(cityShows) && cityShows.length > 0
+      ? cityShows
+      : Array.isArray(shows)
+        ? shows
+        : [];
 
     for (const item of records) {
-      if (!item || typeof item !== "object") {
-        continue;
-      }
+      if (!item || typeof item !== "object") continue;
 
       const movie = getMovieFromItem(item);
+      if (!isVisibleMovie(movie)) continue;
 
-      if (!isVisibleMovie(movie)) {
+      // A bookable movie must have an active show.
+      if (!item.showDateTime) continue;
+
+      const showTime = new Date(item.showDateTime).getTime();
+
+      if (!Number.isFinite(showTime) || showTime <= now) {
         continue;
       }
 
-      // If a record contains a scheduled show,
-      // only display it when the show is upcoming.
-      if (item.showDateTime) {
-        const showTime = new Date(
-          item.showDateTime
-        ).getTime();
-
-        if (
-          !Number.isFinite(showTime) ||
-          showTime <= now
-        ) {
-          continue;
-        }
-
-        if (
-          item.city &&
-          selectedCity &&
-          item.city.trim().toLowerCase() !==
-            selectedCity
-        ) {
-          continue;
-        }
+      if (normalize(item.city) !== selectedCity) {
+        continue;
       }
 
-      const movieId = String(getMovieId(movie));
+      const id = String(getMovieId(movie));
 
-      if (!uniqueMovies.has(movieId)) {
-        uniqueMovies.set(movieId, movie);
+      if (!uniqueMovies.has(id)) {
+        uniqueMovies.set(id, movie);
+      }
+
+      if (!languagesByMovie.has(id)) {
+        languagesByMovie.set(id, new Set());
+      }
+
+      if (!formatsByMovie.has(id)) {
+        formatsByMovie.set(id, new Set());
+      }
+
+      if (item.language) {
+        languagesByMovie.get(id).add(item.language);
+      }
+
+      if (item.format) {
+        formatsByMovie.get(id).add(
+          String(item.format).toUpperCase()
+        );
       }
     }
 
-    return [...uniqueMovies.values()];
+    return {
+      movies: [...uniqueMovies.values()],
+      languagesByMovie,
+      formatsByMovie,
+    };
   }, [cityShows, shows, city]);
 
-  // ==========================================
-  // COMING SOON MOVIES
-  // ==========================================
+  const nowShowingMovies = scheduledData.movies;
+
+  /* ========================================
+     UPCOMING MOVIES
+  ======================================== */
 
   const comingSoonMovies = useMemo(() => {
     const uniqueMovies = new Map();
-    const now = Date.now();
+    const today = getTodayStart();
 
-    // The upcomingMovies collection can be
-    // supplied by AppContext from TMDB.
+    const scheduledIds = new Set(
+      nowShowingMovies.map((movie) =>
+        String(getMovieId(movie))
+      )
+    );
+
     const records = Array.isArray(upcomingMovies)
       ? upcomingMovies
       : [];
@@ -145,80 +656,119 @@ const Movies = () => {
     for (const item of records) {
       const movie = getMovieFromItem(item);
 
-      if (!isVisibleMovie(movie)) {
-        continue;
-      }
+      if (!isVisibleMovie(movie)) continue;
 
       const releaseTime = getReleaseTime(movie);
 
-      if (
-        !Number.isFinite(releaseTime) ||
-        releaseTime <= now
-      ) {
+      // Include movies releasing today.
+      if (!Number.isFinite(releaseTime) || releaseTime < today) {
         continue;
       }
 
-      const movieId = String(getMovieId(movie));
+      const id = String(getMovieId(movie));
 
-      // Avoid repeating a currently bookable movie.
-      if (
-        nowShowingMovies.some(
-          (current) =>
-            String(getMovieId(current)) === movieId
-        )
-      ) {
+      if (scheduledIds.has(id) || uniqueMovies.has(id)) {
         continue;
       }
 
-      if (!uniqueMovies.has(movieId)) {
-        uniqueMovies.set(movieId, movie);
-      }
+      uniqueMovies.set(id, movie);
     }
 
-    return [...uniqueMovies.values()].sort(
-      (a, b) =>
-        getReleaseTime(a) - getReleaseTime(b)
-    );
+    return sortMovies([...uniqueMovies.values()], "default", true);
   }, [upcomingMovies, nowShowingMovies]);
 
-  const handleUpcomingMovie = (movie) => {
-    const movieId = getMovieId(movie);
+  /* ========================================
+     COMBINE SEARCH AND ADVANCED FILTERS
+  ======================================== */
 
-    if (!movieId) return;
+  const combinedFilters = useMemo(
+    () => ({
+      title: intent.title,
+      language: languageFilter || intent.language,
+      genre: genreFilter || intent.genre,
+    }),
+    [intent, languageFilter, genreFilter]
+  );
 
-    // Upcoming movie details need a public
-    // movie-details endpoint supporting TMDB IDs.
-    // Until that endpoint exists, this card
-    // remains informational.
-    navigate(
-      `/movies/${encodeURIComponent(
-        String(movieId)
-      )}`
+  const filteredNow = useMemo(() => {
+    const filtered = nowShowingMovies.filter((movie) => {
+      const id = String(getMovieId(movie));
+
+      const languages = [
+        ...(scheduledData.languagesByMovie.get(id) || []),
+      ];
+
+      if (!matchesMovie(movie, combinedFilters, languages)) {
+        return false;
+      }
+
+      if (formatFilter) {
+        const formats = scheduledData.formatsByMovie.get(id);
+
+        if (!formats?.has(formatFilter)) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+
+    return sortMovies(filtered, sortBy);
+  }, [
+    nowShowingMovies,
+    scheduledData,
+    combinedFilters,
+    formatFilter,
+    sortBy,
+  ]);
+
+  const filteredUpcoming = useMemo(() => {
+    const filtered = comingSoonMovies.filter((movie) =>
+      matchesMovie(movie, combinedFilters)
     );
-    window.scrollTo(0, 0);
-  };
+
+    return sortMovies(filtered, sortBy, true);
+  }, [comingSoonMovies, combinedFilters, sortBy]);
 
   const displayedMovies =
-    activeSection === "now"
-      ? nowShowingMovies
-      : comingSoonMovies;
+    activeSection === "now" ? filteredNow : filteredUpcoming;
+
+  /* ========================================
+     SEARCH ACTIONS
+  ======================================== */
+
+  const submitSearch = (event) => {
+    event.preventDefault();
+
+    const query = inputValue.trim();
+    const parsed = parseSearch(query);
+
+    updateParams({
+      q: query,
+      tab: parsed.upcoming
+        ? "coming-soon"
+        : parsed.now
+          ? ""
+          : searchParams.get("tab") || "",
+    });
+  };
+
+  const clearSearch = () => {
+    setInputValue("");
+    updateParams({ q: "" });
+  };
+
+  /* ========================================
+     PAGE UI
+  ======================================== */
 
   return (
-    <div
-      className="
-        relative min-h-[80vh]
-        overflow-hidden
-        px-5 pb-24 pt-32
-        sm:px-8
-        md:px-12
-        lg:px-16
-        xl:px-20
-      "
-    >
+    <div className="relative min-h-[80vh] overflow-hidden px-5 pb-24 pt-32 sm:px-8 md:px-12 lg:px-16 xl:px-20">
       <BlurCircle top="150px" left="0px" />
       <BlurCircle bottom="50px" right="50px" />
 
       <div className="relative z-10 mx-auto max-w-[1150px]">
+
         {/* PAGE HEADING */}
 
         <div className="mb-8">
@@ -231,14 +781,159 @@ const Movies = () => {
           </h1>
 
           <p className="mt-2 text-sm text-gray-400">
-            Discover movies showing in {city} and
-            explore upcoming releases.
+            Discover movies showing in {city} and explore upcoming releases.
           </p>
         </div>
 
-        {/* ======================================
-            MOVIE SECTION TABS
-        ====================================== */}
+        {/* SEARCH BAR */}
+
+        <form
+          onSubmit={submitSearch}
+          className="mb-5 flex items-center gap-3 rounded-xl border border-white/15 bg-white/5 px-4 py-3"
+        >
+          <Search className="h-5 w-5 shrink-0 text-gray-400" />
+
+          <input
+            type="text"
+            value={inputValue}
+            onChange={(event) => setInputValue(event.target.value)}
+            placeholder="Search Hindi horror, Marathi comedy, Pushpa..."
+            className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-gray-500"
+            aria-label="Search movies"
+          />
+
+          {inputValue && (
+            <button
+              type="button"
+              onClick={clearSearch}
+              aria-label="Clear search"
+              className="text-gray-400 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+
+          <button
+            type="submit"
+            className="rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white transition hover:opacity-90"
+          >
+            Search
+          </button>
+        </form>
+
+        {/* ADVANCED FILTER BUTTON */}
+
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setShowFilters((previous) => !previous)}
+            aria-expanded={showFilters}
+            className={`flex items-center gap-2 rounded-xl border px-5 py-3 text-sm font-semibold transition ${
+              showFilters || activeFilterCount
+                ? "border-primary bg-primary/10 text-primary"
+                : "border-white/15 bg-white/5 text-gray-300 hover:bg-white/10"
+            }`}
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            Advanced Filters
+
+            {activeFilterCount > 0 && (
+              <span className="rounded-full bg-primary px-2 py-0.5 text-xs text-white">
+                {activeFilterCount}
+              </span>
+            )}
+
+            <ChevronDown
+              className={`h-4 w-4 transition-transform ${
+                showFilters ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          {activeFilterCount > 0 && (
+            <button
+              type="button"
+              onClick={clearFilters}
+              className="flex items-center gap-2 text-sm text-gray-400 transition hover:text-white"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Clear Filters
+            </button>
+          )}
+        </div>
+
+        {/* FILTER PANEL */}
+
+        {showFilters && (
+          <div className="mb-9 rounded-2xl border border-white/10 bg-[#131319]/95 p-5 shadow-xl sm:p-6">
+            <div className="mb-5">
+              <h2 className="text-base font-semibold text-white">
+                Filter Movies
+              </h2>
+
+              <p className="mt-1 text-xs text-gray-400">
+                Choose your preferred language, genre, format and sorting.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <FilterSelect
+                label="Language"
+                value={languageFilter}
+                options={LANGUAGE_OPTIONS}
+                onChange={setLanguageFilter}
+              />
+
+              <FilterSelect
+                label="Genre"
+                value={genreFilter}
+                options={GENRE_OPTIONS}
+                onChange={setGenreFilter}
+              />
+
+              <FilterSelect
+                label="Movie Format"
+                value={formatFilter}
+                options={FORMAT_OPTIONS}
+                onChange={setFormatFilter}
+              />
+
+              <FilterSelect
+                label="Sort By"
+                value={sortBy}
+                options={SORT_OPTIONS}
+                onChange={setSortBy}
+              />
+            </div>
+
+            {activeSection === "upcoming" && (
+              <p className="mt-4 text-xs text-gray-500">
+                Screening formats apply only to Now Showing movies because
+                upcoming releases may not have confirmed formats yet.
+              </p>
+            )}
+
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button
+                type="button"
+                onClick={clearFilters}
+                className="rounded-lg border border-white/15 px-5 py-2.5 text-sm font-medium text-gray-300 transition hover:bg-white/10"
+              >
+                Clear Filters
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowFilters(false)}
+                className="rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-white transition hover:opacity-90"
+              >
+                Apply Filters
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* MOVIE TABS */}
 
         <div className="mb-9 flex flex-wrap gap-3">
           <button
@@ -252,16 +947,15 @@ const Movies = () => {
           >
             <Clapperboard className="h-4 w-4" />
             Now Showing
+
             <span className="rounded-full bg-black/20 px-2 py-0.5 text-xs">
-              {nowShowingMovies.length}
+              {filteredNow.length}
             </span>
           </button>
 
           <button
             type="button"
-            onClick={() =>
-              setActiveSection("upcoming")
-            }
+            onClick={() => setActiveSection("upcoming")}
             className={`flex items-center gap-2 rounded-full px-5 py-3 text-sm font-semibold transition ${
               activeSection === "upcoming"
                 ? "bg-primary text-white"
@@ -270,142 +964,65 @@ const Movies = () => {
           >
             <CalendarDays className="h-4 w-4" />
             Coming Soon
+
             <span className="rounded-full bg-black/20 px-2 py-0.5 text-xs">
-              {comingSoonMovies.length}
+              {filteredUpcoming.length}
             </span>
           </button>
         </div>
 
         {/* SECTION TITLE */}
 
-        <div className="mb-6">
-          <h2 className="text-xl font-bold text-white sm:text-2xl">
-            {activeSection === "now"
-              ? `Now Showing in ${city}`
-              : "Coming Soon"}
-          </h2>
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold text-white sm:text-2xl">
+              {activeSection === "now"
+                ? `Now Showing in ${city}`
+                : "Coming Soon"}
+            </h2>
 
-          <p className="mt-2 text-sm text-gray-400">
-            {activeSection === "now"
-              ? `Movies currently scheduled in ${city}.`
-              : "Discover movies scheduled for future release."}
-          </p>
+            <p className="mt-2 text-sm text-gray-400">
+              {isSearching
+                ? `Results for "${searchQuery}"`
+                : activeSection === "now"
+                  ? `Movies currently scheduled in ${city}.`
+                  : "Discover upcoming movie releases."}
+            </p>
+          </div>
+
+          <span className="rounded-full border border-white/10 bg-white/5 px-4 py-2 text-xs font-medium text-gray-300">
+            {displayedMovies.length}{" "}
+            {displayedMovies.length === 1 ? "Movie" : "Movies"}
+          </span>
         </div>
 
-        {/* ======================================
-            NOW SHOWING MOVIE CARDS
-        ====================================== */}
+        {/* NOW SHOWING MOVIES */}
 
-        {activeSection === "now" &&
-          displayedMovies.length > 0 && (
-            <div
-              className="
-                grid grid-cols-2
-                justify-items-center
-                gap-x-3 gap-y-6
-                sm:gap-x-4
-                md:grid-cols-3
-                lg:grid-cols-4
-                lg:gap-x-5
-                lg:gap-y-7
-              "
-            >
-              {displayedMovies.map((movie) => (
-                <MovieCard
-                  key={String(getMovieId(movie))}
-                  movie={movie}
-                />
-              ))}
-            </div>
-          )}
+        {activeSection === "now" && displayedMovies.length > 0 && (
+          <div className="grid grid-cols-2 justify-items-center gap-x-3 gap-y-6 sm:gap-x-4 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-5 lg:gap-y-7">
+            {displayedMovies.map((movie) => (
+              <MovieCard
+                key={String(getMovieId(movie))}
+                movie={movie}
+              />
+            ))}
+          </div>
+        )}
 
-        {/* ======================================
-            COMING SOON MOVIE CARDS
-        ====================================== */}
+        {/* COMING SOON MOVIES */}
 
-        {activeSection === "upcoming" &&
-          displayedMovies.length > 0 && (
-            <div
-              className="
-                grid grid-cols-2
-                gap-x-3 gap-y-7
-                sm:gap-x-4
-                md:grid-cols-3
-                lg:grid-cols-4
-                lg:gap-x-5
-              "
-            >
-              {displayedMovies.map((movie) => {
-                const movieId = getMovieId(movie);
+        {activeSection === "upcoming" && displayedMovies.length > 0 && (
+          <div className="grid grid-cols-2 gap-x-3 gap-y-7 sm:gap-x-4 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-5">
+            {displayedMovies.map((movie) => (
+              <ComingSoonCard
+                key={String(getMovieId(movie))}
+                movie={movie}
+              />
+            ))}
+          </div>
+        )}
 
-                const poster = movie.poster_path
-                  ? movie.poster_path.startsWith("http")
-                    ? movie.poster_path
-                    : `${image_base_url}${movie.poster_path}`
-                  : "/placeholder.png";
-
-                const releaseDate =
-                  movie.release_date ||
-                  movie.releaseDate;
-
-                return (
-                  <div
-                    key={String(movieId)}
-                    className="group min-w-0"
-                  >
-                    <div className="relative aspect-[2/3] overflow-hidden rounded-2xl border border-white/10 bg-[#17171d]">
-                      <img
-                        src={poster}
-                        alt={`${movie.title} poster`}
-                        className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                        loading="lazy"
-                        onError={(event) => {
-                          event.currentTarget.onerror =
-                            null;
-                          event.currentTarget.src =
-                            "/placeholder.png";
-                        }}
-                      />
-
-                      <div className="absolute left-3 top-3 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-lg">
-                        Coming Soon
-                      </div>
-                    </div>
-
-                    <div className="mt-4">
-                      <h3 className="line-clamp-2 text-base font-semibold text-white">
-                        {movie.title}
-                      </h3>
-
-                      <p className="mt-2 flex items-center gap-2 text-sm text-gray-400">
-                        <CalendarDays className="h-4 w-4 text-primary" />
-
-                        {new Date(
-                          releaseDate
-                        ).toLocaleDateString(
-                          "en-IN",
-                          {
-                            day: "numeric",
-                            month: "short",
-                            year: "numeric",
-                          }
-                        )}
-                      </p>
-
-                      <span className="mt-3 inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-2 text-xs font-semibold text-primary">
-                        <Film className="h-4 w-4" />
-                        Coming Soon
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-        {/* ======================================
-            EMPTY STATES
-        ====================================== */}
+        {/* EMPTY STATE */}
 
         {displayedMovies.length === 0 && (
           <div className="flex min-h-[360px] flex-col items-center justify-center rounded-2xl border border-white/10 bg-white/[0.03] px-6 text-center">
@@ -416,31 +1033,44 @@ const Movies = () => {
             )}
 
             <h2 className="text-lg font-semibold text-white">
-              {activeSection === "now"
-                ? `No movies available in ${city}`
-                : "No upcoming movies available"}
+              {isSearching || activeFilterCount > 0
+                ? "No matching movies found"
+                : activeSection === "now"
+                  ? `No movies available in ${city}`
+                  : "No upcoming movies available"}
             </h2>
 
             <p className="mt-3 max-w-md text-sm leading-6 text-gray-400">
-              {activeSection === "now"
-                ? "There are currently no upcoming movie shows scheduled in this city. Please select another city or check back later."
-                : "Upcoming movie data is not available yet. Connect the TMDB upcoming movies endpoint to display future releases."}
+              {isSearching || activeFilterCount > 0
+                ? "Try changing your movie search or filters."
+                : activeSection === "now"
+                  ? "There are currently no active movie shows scheduled in this city. Select another city or check back later."
+                  : "Upcoming movie data is not available yet."}
             </p>
+
+            {(isSearching || activeFilterCount > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearSearch();
+                  clearFilters();
+                }}
+                className="mt-5 rounded-full bg-primary px-5 py-2 text-sm font-semibold text-white"
+              >
+                Clear Search & Filters
+              </button>
+            )}
           </div>
         )}
 
-        {/* ======================================
-            BOTTOM NAVIGATION
-        ====================================== */}
+        {/* BOTTOM NAVIGATION */}
 
         <div className="mt-12 flex justify-center">
           <button
             type="button"
             onClick={() =>
               setActiveSection(
-                activeSection === "now"
-                  ? "upcoming"
-                  : "now"
+                activeSection === "now" ? "upcoming" : "now"
               )
             }
             className="flex items-center gap-2 rounded-full border border-white/20 px-6 py-3 text-sm font-medium text-white transition hover:border-primary hover:text-primary"
