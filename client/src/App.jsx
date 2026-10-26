@@ -1,11 +1,12 @@
 
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 
 // Customer components
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import Loading from "./components/Loading";
+import LoadingScreen from "./components/LoadingScreen";
 
 // Customer pages
 import Home from "./pages/Home";
@@ -22,14 +23,18 @@ import AddShows from "./pages/admin/AddShows.jsx";
 import ListShows from "./pages/admin/ListShows";
 import ListBookings from "./pages/admin/ListBookings";
 import ManageMovies from "./pages/admin/ManageMovies.jsx";
-
-// New QR ticket scanner page
 import ScanTickets from "./pages/admin/ScanTickets.jsx";
 
 // Authentication and utilities
 import { useAppContext } from "./context/AppContext";
 import { SignIn } from "@clerk/clerk-react";
 import { Toaster } from "react-hot-toast";
+
+// Animation settings
+const LOADER_DURATION = 4000;
+const LOADER_FADE_DURATION = 1000;
+
+// Total duration: 8 seconds
 
 const App = () => {
   const location = useLocation();
@@ -39,57 +44,60 @@ const App = () => {
 
   const { user } = useAppContext();
 
+  const [showLoader, setShowLoader] = useState(true);
+  const [loaderExiting, setLoaderExiting] = useState(false);
+
+  useEffect(() => {
+    const fadeTimer = setTimeout(() => {
+      setLoaderExiting(true);
+    }, LOADER_DURATION);
+
+    const removeTimer = setTimeout(() => {
+      setShowLoader(false);
+    }, LOADER_DURATION + LOADER_FADE_DURATION);
+
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(removeTimer);
+    };
+  }, []);
+
   return (
     <>
-      {/* Toast notifications */}
       <Toaster position="top-right" />
+
+      {/* Cinematic loading screen */}
+      {showLoader && (
+        <LoadingScreen
+          message="Preparing your cinematic experience..."
+          exiting={loaderExiting}
+        />
+      )}
 
       {/* Customer navigation */}
       {!isAdminRoute && <Navbar />}
 
       <Routes>
-        {/* ========================= */}
         {/* CUSTOMER ROUTES */}
-        {/* ========================= */}
 
-        <Route
-          path="/"
-          element={<Home />}
-        />
-
-        <Route
-          path="/movies"
-          element={<Movies />}
-        />
-
-        <Route
-          path="/movies/:id"
-          element={<MovieDetails />}
-        />
-
+        <Route path="/" element={<Home />} />
+        <Route path="/movies" element={<Movies />} />
+        <Route path="/movies/:id" element={<MovieDetails />} />
         <Route
           path="/movies/:id/:date"
           element={<SeatLayout />}
         />
-
         <Route
           path="/my-bookings"
           element={<MyBookings />}
         />
-
-        <Route
-          path="/favorite"
-          element={<Favorite />}
-        />
-
+        <Route path="/favorite" element={<Favorite />} />
         <Route
           path="/loading/:nextUrl"
           element={<Loading />}
         />
 
-        {/* ========================= */}
         {/* ADMIN ROUTES */}
-        {/* ========================= */}
 
         <Route
           path="/admin/*"
@@ -103,37 +111,17 @@ const App = () => {
             )
           }
         >
-          {/* Admin dashboard */}
-          <Route
-            index
-            element={<Dashboard />}
-          />
-
-          {/* Add movie shows */}
-          <Route
-            path="add-shows"
-            element={<AddShows />}
-          />
-
-          {/* List all shows */}
-          <Route
-            path="list-shows"
-            element={<ListShows />}
-          />
-
-          {/* List customer bookings */}
+          <Route index element={<Dashboard />} />
+          <Route path="add-shows" element={<AddShows />} />
+          <Route path="list-shows" element={<ListShows />} />
           <Route
             path="list-bookings"
             element={<ListBookings />}
           />
-
-          {/* Manage movies */}
           <Route
             path="manage-movies"
             element={<ManageMovies />}
           />
-
-          {/* QR ticket verification and check-in */}
           <Route
             path="scan-tickets"
             element={<ScanTickets />}

@@ -705,16 +705,24 @@ const MyBookings = () => {
                       </button>
                     )}
 
-                    {isPaid &&
-                      isActive &&
-                      !canCancel &&
-                      !item.isCheckedIn &&
-                      hasValidShowDate && (
-                        <p className="mt-2 text-xs text-gray-400">
-                          Cancellation closes 2 hours
-                          before showtime.
+                    {isPaid && isActive && !canCancel && (
+                      <div className="mt-3 space-y-1">
+                        <span className="inline-block rounded-lg border border-gray-600/60 bg-gray-800/40 px-4 py-2 text-sm font-medium text-gray-300">
+                          {item.isCheckedIn
+                            ? "Already Checked In"
+                            : !hasValidShowDate
+                            ? "Cancellation Unavailable"
+                            : "Cancellation Closed"}
+                        </span>
+                        <p className="text-xs text-gray-400">
+                          {item.isCheckedIn
+                            ? "Checked-in tickets cannot be cancelled."
+                            : !hasValidShowDate
+                            ? "The show date is unavailable. Contact support for assistance."
+                            : "Cancellation closes 2 hours before showtime."}
                         </p>
-                      )}
+                      </div>
+                    )}
 
                     {/* REFUND STATUS */}
 

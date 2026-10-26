@@ -20,7 +20,7 @@ const bookingSchema = new mongoose.Schema(
       ref: "User",
     },
 
-    // Reference to the selected show
+    // Reference to selected show
     show: {
       type: String,
       required: true,
@@ -62,7 +62,6 @@ const bookingSchema = new mongoose.Schema(
       default: "",
     },
 
-    // Stripe payment reference for refunds
     paymentIntentId: {
       type: String,
       default: null,
@@ -70,7 +69,7 @@ const bookingSchema = new mongoose.Schema(
     },
 
     // ======================================
-    // TICKET CANCELLATION AND REFUND
+    // CANCELLATION AND REFUND
     // ======================================
 
     cancellationStatus: {
@@ -99,7 +98,6 @@ const bookingSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Refund amount in INR
     refundAmount: {
       type: Number,
       default: 0,
@@ -119,6 +117,43 @@ const bookingSchema = new mongoose.Schema(
     ticketIssuedAt: {
       type: Date,
       default: null,
+    },
+
+    // ======================================
+    // BOOKING CONFIRMATION EMAIL
+    // ======================================
+
+    confirmationEmailStatus: {
+      type: String,
+      enum: [
+        "pending",
+        "sending",
+        "sent",
+        "failed",
+      ],
+      default: "pending",
+    },
+
+    confirmationEmailSentAt: {
+      type: Date,
+      default: null,
+    },
+
+    confirmationEmailMessageId: {
+      type: String,
+      default: null,
+      select: false,
+    },
+
+    confirmationEmailClaimedAt: {
+      type: Date,
+      default: null,
+    },
+
+    confirmationEmailAttemptId: {
+      type: String,
+      default: null,
+      select: false,
     },
 
     // ======================================
@@ -149,7 +184,7 @@ const bookingSchema = new mongoose.Schema(
 // DATABASE INDEXES
 // ==========================================
 
-// Ensure QR tokens are unique
+// Ensure QR ticket tokens are unique
 bookingSchema.index(
   { ticketToken: 1 },
   {
@@ -166,12 +201,17 @@ bookingSchema.index({
   createdAt: -1,
 });
 
+// Track confirmation email processing
+bookingSchema.index({
+  confirmationEmailStatus: 1,
+  confirmationEmailClaimedAt: 1,
+});
+
 // ==========================================
 // ISSUE QR TICKET
 // ==========================================
 
 bookingSchema.methods.issueTicket = async function () {
-
   // Only active paid bookings can receive tickets
   if (
     !this.isPaid ||
@@ -189,7 +229,7 @@ bookingSchema.methods.issueTicket = async function () {
     );
   }
 
-  // Prevent generating duplicate QR tickets
+  // Reuse an existing QR ticket
   if (this.ticketIssuedAt && this.ticketToken) {
     return this;
   }

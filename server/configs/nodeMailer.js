@@ -1,5 +1,10 @@
 
-const BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
+const BREVO_API_URL =
+  "https://api.brevo.com/v3/smtp/email";
+
+const EMAIL_TIMEOUT_MS = 20000;
+
+/* ================= BASE64 ATTACHMENTS ================= */
 
 const toBase64 = (content) => {
   if (Buffer.isBuffer(content)) {
@@ -14,8 +19,145 @@ const toBase64 = (content) => {
     return Buffer.from(content, "utf8").toString("base64");
   }
 
-  throw new Error("Unsupported email attachment content.");
+  throw new Error(
+    "Unsupported email attachment content."
+  );
 };
+
+/* ================= HTML ESCAPING ================= */
+
+const escapeHtml = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (char) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[char]
+  );
+
+/* ================= EMAIL VALIDATION ================= */
+
+const normalizeRecipients = (to) => {
+  const recipients = Array.isArray(to) ? to : [to];
+
+  if (recipients.length === 0) {
+    throw new Error(
+      "At least one email recipient is required."
+    );
+  }
+
+  return recipients.map((recipient) => {
+    if (typeof recipient === "string") {
+      const email = recipient.trim();
+
+      if (!email) {
+        throw new Error(
+          "Email recipient cannot be empty."
+        );
+      }
+
+      return { email };
+    }
+
+    if (
+      recipient &&
+      typeof recipient === "object" &&
+      typeof recipient.email === "string" &&
+      recipient.email.trim()
+    ) {
+      return {
+        ...recipient,
+        email: recipient.email.trim(),
+      };
+    }
+
+    throw new Error(
+      "Invalid email recipient."
+    );
+  });
+};
+
+/* ================= CID IMAGE REPLACEMENT ================= */
+
+/*
+ * Brevo's transactional email API supports
+ * file attachments, but Nodemailer's CID
+ * attachment syntax is not interchangeable
+ * with Brevo's API attachment format.
+ *
+ * Replace matching CID image elements with
+ * an attachment notice so the HTML doesn't
+ * display a broken image.
+ */
+
+const replaceCidImage = (
+  htmlContent,
+  cid,
+  filename
+) => {
+  if (!cid) return htmlContent;
+
+  const safeFilename = escapeHtml(filename);
+
+  const notice = `
+    <div style="
+      text-align:center;
+      padding:20px;
+      background:#ffffff;
+      border:1px solid #eeeeee;
+      border-radius:8px;
+      color:#333333;
+      margin:15px 0;
+    ">
+      <p style="
+        font-size:16px;
+        font-weight:bold;
+        margin:0 0 10px;
+      ">
+        Your QR Ticket Is Attached
+      </p>
+
+      <p style="
+        font-size:14px;
+        line-height:1.6;
+        margin:0;
+      ">
+        Open the attached
+        <strong>${safeFilename}</strong>
+        image to view your QR code.
+        Show it at the theatre entrance.
+      </p>
+    </div>
+  `;
+
+  return htmlContent.replace(
+    /<img\b[^>]*>/gi,
+    (imageTag) => {
+      const srcMatch = imageTag.match(
+        /\bsrc\s*=\s*(["'])(.*?)\1/i
+      );
+
+      if (!srcMatch) return imageTag;
+
+      const src = srcMatch[2].trim();
+
+      if (
+        src.toLowerCase() ===
+        `cid:${String(cid).trim()}`.toLowerCase()
+      ) {
+        return notice;
+      }
+
+      return imageTag;
+    }
+  );
+};
+
+/* ================= SEND EMAIL ================= */
 
 const sendEmail = async ({
   to,
@@ -23,8 +165,11 @@ const sendEmail = async ({
   body,
   attachments = [],
 }) => {
-  const apiKey = process.env.BREVO_API_KEY?.trim();
-  const senderEmail = process.env.SENDER_EMAIL?.trim();
+  const apiKey =
+    process.env.BREVO_API_KEY?.trim();
+
+  const senderEmail =
+    process.env.SENDER_EMAIL?.trim();
 
   if (!apiKey) {
     throw new Error(
@@ -44,54 +189,59 @@ const sendEmail = async ({
     );
   }
 
+  if (!Array.isArray(attachments)) {
+    throw new Error(
+      "Email attachments must be an array."
+    );
+  }
+
+  const recipients = normalizeRecipients(to);
+
   let htmlContent = String(body);
+
   const apiAttachments = [];
 
+  /* ================= PROCESS ATTACHMENTS ================= */
+
   for (const attachment of attachments) {
-    if (!attachment?.filename || !attachment?.content) {
+    if (
+      !attachment ||
+      !attachment.filename ||
+      attachment.content === undefined ||
+      attachment.content === null
+    ) {
       throw new Error(
-        "Each email attachment requires a filename and content."
+        "Each attachment requires a filename and content."
       );
     }
 
-    const base64Content = toBase64(attachment.content);
+    const base64Content = toBase64(
+      attachment.content
+    );
 
     apiAttachments.push({
-      name: attachment.filename,
+      name: String(attachment.filename),
       content: base64Content,
     });
 
-    // Brevo API does not provide Nodemailer's
-    // CID attachment mechanism.
-    // Embed the generated QR PNG as a data URI
-    // while also attaching it as a PNG file.
-    if (
-      attachment.cid &&
-      attachment.contentType === "image/png"
-    ) {
-      const cidReference = `cid:${attachment.cid}`;
-      const dataUri = `data:image/png;base64,${base64Content}`;
-
-      htmlContent = htmlContent.replaceAll(
-        cidReference,
-        dataUri
+    if (attachment.cid) {
+      htmlContent = replaceCidImage(
+        htmlContent,
+        attachment.cid,
+        attachment.filename
       );
     }
   }
+
+  /* ================= BREVO PAYLOAD ================= */
 
   const payload = {
     sender: {
       name: "Quick Show",
       email: senderEmail,
     },
-    to: Array.isArray(to)
-      ? to.map((recipient) =>
-          typeof recipient === "string"
-            ? { email: recipient }
-            : recipient
-        )
-      : [{ email: to }],
-    subject,
+    to: recipients,
+    subject: String(subject),
     htmlContent,
   };
 
@@ -99,45 +249,88 @@ const sendEmail = async ({
     payload.attachment = apiAttachments;
   }
 
+  /* ================= REQUEST TIMEOUT ================= */
+
   const controller = new AbortController();
 
   const timeout = setTimeout(() => {
     controller.abort();
-  }, 20000);
+  }, EMAIL_TIMEOUT_MS);
 
   try {
-    const response = await fetch(BREVO_API_URL, {
-      method: "POST",
-      headers: {
-        "api-key": apiKey,
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
+    const response = await fetch(
+      BREVO_API_URL,
+      {
+        method: "POST",
+        headers: {
+          "api-key": apiKey,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      }
+    );
 
-    const responseText = await response.text();
+    const responseText =
+      await response.text();
 
     let result;
 
     try {
-      result = JSON.parse(responseText);
+      result = responseText
+        ? JSON.parse(responseText)
+        : {};
     } catch {
-      result = { message: responseText };
+      result = {
+        message: responseText,
+      };
     }
 
+    /* ================= BREVO ERRORS ================= */
+
     if (!response.ok) {
-      throw new Error(
-        `Brevo API error (${response.status}): ${
-          result.message || "Unable to send email"
-        }`
+      const message =
+        result?.message ||
+        "Unable to send email.";
+
+      if (
+        response.status === 401 &&
+        /unrecognised ip|unrecognized ip|authorised ip|authorized ip/i.test(
+          message
+        )
+      ) {
+        console.error(
+          "Brevo rejected the server IP. Check authorized IP settings in your Brevo account."
+        );
+
+        const error = new Error(
+          `Brevo IP authorization failed: ${message}`
+        );
+
+        error.statusCode = 401;
+        error.code =
+          "BREVO_IP_NOT_AUTHORIZED";
+
+        throw error;
+      }
+
+      const error = new Error(
+        `Brevo API error (${response.status}): ${message}`
       );
+
+      error.statusCode = response.status;
+      error.code = "BREVO_API_ERROR";
+
+      throw error;
     }
+
+    /* ================= SUCCESS ================= */
 
     console.log(
       "Quick Show email accepted by Brevo:",
-      result.messageId || "No message ID returned"
+      result.messageId ||
+        "No message ID returned"
     );
 
     return {
@@ -145,6 +338,24 @@ const sendEmail = async ({
       messageId: result.messageId || null,
     };
   } catch (error) {
+    if (
+      error.name === "AbortError"
+    ) {
+      const timeoutError = new Error(
+        "Brevo email request timed out after 20 seconds."
+      );
+
+      timeoutError.code =
+        "BREVO_REQUEST_TIMEOUT";
+
+      console.error(
+        "Quick Show email sending failed:",
+        timeoutError.message
+      );
+
+      throw timeoutError;
+    }
+
     console.error(
       "Quick Show email sending failed:",
       error.message
