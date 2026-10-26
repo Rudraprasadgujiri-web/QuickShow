@@ -1,4 +1,3 @@
-
 import Stripe from "stripe";
 import mongoose from "mongoose";
 import { randomBytes } from "node:crypto";
@@ -293,6 +292,16 @@ const confirmCheckoutPayment = async (
         );
       }
 
+      // Verify Checkout Session booking metadata.
+      if (
+        String(checkout.metadata?.bookingId) !==
+        String(bookingId)
+      ) {
+        throw new Error(
+          "Stripe Checkout booking metadata mismatch."
+        );
+      }
+
       const expectedPaise = getExpectedPaise(
         booking
       );
@@ -359,8 +368,7 @@ const confirmCheckoutPayment = async (
         );
       }
 
-      // A successful payment can arrive after
-      // the temporary seat hold expires.
+      // Payment may arrive after the seat hold expires.
       // Seat availability is checked atomically.
       const seatConditions = seats.map(
         (seat) => ({
@@ -448,8 +456,7 @@ const refundSeatConflict = async (
   bookingId,
   paymentIntentId
 ) => {
-  // Recheck in case a concurrent payment
-  // confirmation has already succeeded.
+  // Recheck if concurrent confirmation succeeded.
   const booking = await Booking.findById(
     bookingId
   ).select("+paymentIntentId");
@@ -458,9 +465,7 @@ const refundSeatConflict = async (
     return;
   }
 
-  // Check Stripe for existing refunds first.
-  // This helps avoid duplicate refunds after
-  // the Stripe idempotency key expires.
+  // Avoid duplicate refunds.
   const existingRefunds =
     await stripe.refunds.list({
       payment_intent: paymentIntentId,
