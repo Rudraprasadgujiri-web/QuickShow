@@ -2,6 +2,7 @@
 import { Inngest } from "inngest";
 import QRCode from "qrcode";
 
+import connectDB from "../configs/db.js";
 import User from "../models/User.js";
 import Booking from "../models/Booking.js";
 import Show from "../models/Show.js";
@@ -66,6 +67,8 @@ const syncUserCreation = inngest.createFunction(
     },
   },
   async ({ event }) => {
+    await connectDB();
+
     const {
       id,
       first_name,
@@ -81,15 +84,11 @@ const syncUserCreation = inngest.createFunction(
       image: image_url,
     };
 
-    await User.findByIdAndUpdate(
-      id,
-      userData,
-      {
-        upsert: true,
-        new: true,
-        setDefaultsOnInsert: true,
-      }
-    );
+    await User.findByIdAndUpdate(id, userData, {
+      upsert: true,
+      new: true,
+      setDefaultsOnInsert: true,
+    });
 
     return {
       success: true,
@@ -110,6 +109,8 @@ const syncUserDeletion = inngest.createFunction(
     },
   },
   async ({ event }) => {
+    await connectDB();
+
     const { id } = event.data;
 
     await User.findByIdAndDelete(id);
@@ -133,6 +134,8 @@ const syncUserUpdation = inngest.createFunction(
     },
   },
   async ({ event }) => {
+    await connectDB();
+
     const {
       id,
       first_name,
@@ -148,15 +151,11 @@ const syncUserUpdation = inngest.createFunction(
       image: image_url,
     };
 
-    await User.findByIdAndUpdate(
-      id,
-      userData,
-      {
-        upsert: true,
-        new: true,
-        setDefaultsOnInsert: true,
-      }
-    );
+    await User.findByIdAndUpdate(id, userData, {
+      upsert: true,
+      new: true,
+      setDefaultsOnInsert: true,
+    });
 
     return {
       success: true,
@@ -190,6 +189,8 @@ const releaseSeatsAndDeleteBooking =
       await step.run(
         "check-payment-status",
         async () => {
+          await connectDB();
+
           const bookingId = event.data.bookingId;
 
           const booking = await Booking.findById(
@@ -200,10 +201,8 @@ const releaseSeatsAndDeleteBooking =
             return;
           }
 
-          // Do not delete bookings while a
-          // checkout payment may still complete.
-          // The current booking controller can
-          // create longer Stripe checkout sessions.
+          // Do not delete a booking while its
+          // payment checkout link is still active.
           if (booking.paymentLink) {
             return;
           }
@@ -224,8 +223,8 @@ const releaseSeatsAndDeleteBooking =
           const bookingIdString =
             deletedBooking._id.toString();
 
-          // Only release seats actually owned
-          // by this booking.
+          // Release only seats belonging
+          // to this booking.
           for (const seat of
             deletedBooking.bookedSeats || []) {
             if (!/^[A-J][1-9]$/.test(seat)) {
@@ -273,6 +272,10 @@ const sendBookingConfirmationEmail =
       return await step.run(
         "send-booking-email-with-qr",
         async () => {
+          // IMPORTANT:
+          // Connect before accessing bookings.
+          await connectDB();
+
           const booking = await Booking.findById(
             bookingId
           )
@@ -299,8 +302,8 @@ const sendBookingConfirmationEmail =
             };
           }
 
-          // Send a ticket only for an active
-          // booking with confirmed payment.
+          // Send tickets only for active,
+          // successfully paid bookings.
           if (
             !booking.isPaid ||
             (booking.cancellationStatus ||
@@ -369,8 +372,8 @@ const sendBookingConfirmationEmail =
             booking.amount
           );
 
-          // Generate the same QR token that
-          // the admin scanner verifies.
+          // Generate the QR code using the
+          // existing ticket token.
           const qrCodeBuffer =
             await QRCode.toBuffer(
               booking.ticketToken,
@@ -389,253 +392,252 @@ const sendBookingConfirmationEmail =
           const emailHtml = `
             <!DOCTYPE html>
             <html lang="en">
-              <head>
-                <meta charset="UTF-8" />
-                <meta
-                  name="viewport"
-                  content="width=device-width, initial-scale=1"
-                />
-              </head>
+            <head>
+              <meta charset="UTF-8" />
+              <meta
+                name="viewport"
+                content="width=device-width, initial-scale=1"
+              />
+              <title>Quick Show Ticket</title>
+            </head>
 
-              <body style="
-                margin: 0;
-                padding: 20px;
-                background-color: #f5f5f5;
-                font-family: Arial, sans-serif;
-                color: #222222;
+            <body style="
+              margin:0;
+              padding:20px;
+              background:#f5f5f5;
+              font-family:Arial,sans-serif;
+              color:#222222;
+            ">
+
+              <div style="
+                max-width:600px;
+                margin:0 auto;
+                background:#ffffff;
+                border-radius:12px;
+                overflow:hidden;
               ">
 
                 <div style="
-                  max-width: 600px;
-                  margin: 0 auto;
-                  background-color: #ffffff;
-                  border-radius: 12px;
-                  overflow: hidden;
+                  background:#f84565;
+                  padding:24px;
+                  text-align:center;
+                  color:#ffffff;
                 ">
+                  <h1 style="
+                    margin:0;
+                    font-size:28px;
+                  ">
+                    QUICK SHOW
+                  </h1>
+
+                  <p style="
+                    margin:8px 0 0;
+                    font-size:15px;
+                  ">
+                    Movie Ticket Booking
+                  </p>
+                </div>
+
+                <div style="padding:24px;">
+
+                  <h2 style="
+                    color:#16803d;
+                    text-align:center;
+                  ">
+                    Booking Confirmed!
+                  </h2>
+
+                  <p>
+                    Hi <strong>${customerName}</strong>,
+                  </p>
+
+                  <p>
+                    Your payment was successful!
+                    Your movie ticket is confirmed.
+                  </p>
+
+                  <h2 style="
+                    color:#f84565;
+                    text-align:center;
+                  ">
+                    ${movieTitle}
+                  </h2>
+
+                  <table style="
+                    width:100%;
+                    border-collapse:collapse;
+                    font-size:14px;
+                  ">
+
+                    <tr>
+                      <td style="padding:10px;">
+                        <strong>Booking ID</strong>
+                      </td>
+                      <td style="padding:10px;">
+                        ${bookingReference}
+                      </td>
+                    </tr>
+
+                    <tr style="background:#f8f8f8;">
+                      <td style="padding:10px;">
+                        <strong>Theatre</strong>
+                      </td>
+                      <td style="padding:10px;">
+                        ${theatre}
+                      </td>
+                    </tr>
+
+                    <tr>
+                      <td style="padding:10px;">
+                        <strong>City</strong>
+                      </td>
+                      <td style="padding:10px;">
+                        ${city}
+                      </td>
+                    </tr>
+
+                    <tr style="background:#f8f8f8;">
+                      <td style="padding:10px;">
+                        <strong>Date</strong>
+                      </td>
+                      <td style="padding:10px;">
+                        ${showDate}
+                      </td>
+                    </tr>
+
+                    <tr>
+                      <td style="padding:10px;">
+                        <strong>Time</strong>
+                      </td>
+                      <td style="padding:10px;">
+                        ${showTime}
+                      </td>
+                    </tr>
+
+                    <tr style="background:#f8f8f8;">
+                      <td style="padding:10px;">
+                        <strong>Language</strong>
+                      </td>
+                      <td style="padding:10px;">
+                        ${language}
+                      </td>
+                    </tr>
+
+                    <tr>
+                      <td style="padding:10px;">
+                        <strong>Seats</strong>
+                      </td>
+                      <td style="padding:10px;">
+                        ${seats}
+                      </td>
+                    </tr>
+
+                    <tr style="background:#f8f8f8;">
+                      <td style="padding:10px;">
+                        <strong>Amount Paid</strong>
+                      </td>
+                      <td style="
+                        padding:10px;
+                        color:#16803d;
+                        font-weight:bold;
+                      ">
+                        ${amount}
+                      </td>
+                    </tr>
+
+                  </table>
 
                   <div style="
-                    background-color: #f84565;
-                    padding: 24px;
-                    text-align: center;
-                    color: white;
+                    text-align:center;
+                    margin-top:28px;
+                    padding:20px;
+                    background:#fafafa;
+                    border-radius:10px;
                   ">
-                    <h1 style="
-                      margin: 0;
-                      font-size: 28px;
-                    ">
-                      QUICK SHOW
-                    </h1>
+
+                    <h3 style="margin-top:0;">
+                      Your QR Movie Ticket
+                    </h3>
+
+                    <img
+                      src="cid:quickshow-ticket-qr"
+                      alt="Quick Show QR Ticket"
+                      width="220"
+                      height="220"
+                      style="
+                        display:block;
+                        margin:0 auto;
+                      "
+                    />
 
                     <p style="
-                      margin: 8px 0 0;
-                      font-size: 15px;
+                      font-size:13px;
+                      color:#555555;
                     ">
-                      Movie Ticket Booking
+                      Show this QR code at the
+                      theatre entrance.
                     </p>
-                  </div>
-
-                  <div style="padding: 24px;">
-
-                    <h2 style="
-                      color: #16803d;
-                      text-align: center;
-                    ">
-                      Booking Confirmed!
-                    </h2>
-
-                    <p>
-                      Hi <strong>${customerName}</strong>,
-                    </p>
-
-                    <p>
-                      Your payment was successful!
-                      Your movie ticket is confirmed.
-                    </p>
-
-                    <h2 style="
-                      color: #f84565;
-                      text-align: center;
-                    ">
-                      ${movieTitle}
-                    </h2>
-
-                    <table style="
-                      width: 100%;
-                      border-collapse: collapse;
-                      font-size: 14px;
-                    ">
-
-                      <tr>
-                        <td style="padding: 10px;">
-                          <strong>Booking ID</strong>
-                        </td>
-                        <td style="padding: 10px;">
-                          ${bookingReference}
-                        </td>
-                      </tr>
-
-                      <tr style="background: #f8f8f8;">
-                        <td style="padding: 10px;">
-                          <strong>Theatre</strong>
-                        </td>
-                        <td style="padding: 10px;">
-                          ${theatre}
-                        </td>
-                      </tr>
-
-                      <tr>
-                        <td style="padding: 10px;">
-                          <strong>City</strong>
-                        </td>
-                        <td style="padding: 10px;">
-                          ${city}
-                        </td>
-                      </tr>
-
-                      <tr style="background: #f8f8f8;">
-                        <td style="padding: 10px;">
-                          <strong>Date</strong>
-                        </td>
-                        <td style="padding: 10px;">
-                          ${showDate}
-                        </td>
-                      </tr>
-
-                      <tr>
-                        <td style="padding: 10px;">
-                          <strong>Time</strong>
-                        </td>
-                        <td style="padding: 10px;">
-                          ${showTime}
-                        </td>
-                      </tr>
-
-                      <tr style="background: #f8f8f8;">
-                        <td style="padding: 10px;">
-                          <strong>Language</strong>
-                        </td>
-                        <td style="padding: 10px;">
-                          ${language}
-                        </td>
-                      </tr>
-
-                      <tr>
-                        <td style="padding: 10px;">
-                          <strong>Seats</strong>
-                        </td>
-                        <td style="padding: 10px;">
-                          ${seats}
-                        </td>
-                      </tr>
-
-                      <tr style="background: #f8f8f8;">
-                        <td style="padding: 10px;">
-                          <strong>Amount Paid</strong>
-                        </td>
-                        <td style="
-                          padding: 10px;
-                          color: #16803d;
-                          font-weight: bold;
-                        ">
-                          ${amount}
-                        </td>
-                      </tr>
-
-                    </table>
-
-                    <div style="
-                      text-align: center;
-                      margin-top: 28px;
-                      padding: 20px;
-                      background-color: #fafafa;
-                      border-radius: 10px;
-                    ">
-
-                      <h3 style="
-                        margin-top: 0;
-                      ">
-                        Your QR Movie Ticket
-                      </h3>
-
-                      <img
-                        src="cid:quickshow-ticket-qr"
-                        alt="Quick Show QR Ticket"
-                        width="220"
-                        height="220"
-                        style="
-                          display: block;
-                          margin: 0 auto;
-                        "
-                      />
-
-                      <p style="
-                        font-size: 13px;
-                        color: #555555;
-                      ">
-                        Show this QR code at the
-                        theatre entrance.
-                      </p>
-
-                      <p style="
-                        font-size: 12px;
-                        color: #777777;
-                      ">
-                        Valid for one check-in only.
-                      </p>
-
-                    </div>
-
-                    <div style="
-                      margin-top: 20px;
-                      padding: 14px;
-                      background-color: #fff3f5;
-                      border-radius: 8px;
-                      font-size: 13px;
-                    ">
-                      <strong>Important:</strong>
-                      <p>
-                        Check-in opens 60 minutes
-                        before showtime and closes
-                        30 minutes after showtime.
-                      </p>
-                      <p>
-                        Keep this QR ticket private.
-                        You can also access your
-                        ticket from My Bookings.
-                      </p>
-                    </div>
 
                     <p style="
-                      margin-top: 24px;
+                      font-size:12px;
+                      color:#777777;
                     ">
-                      Enjoy your movie!
-                    </p>
-
-                    <p>
-                      Thanks for booking with us.
-                      <br />
-                      <strong>Quick Show Team</strong>
+                      Valid for one check-in only.
                     </p>
 
                   </div>
 
                   <div style="
-                    background-color: #222222;
-                    padding: 16px;
-                    text-align: center;
-                    color: #ffffff;
-                    font-size: 12px;
+                    margin-top:20px;
+                    padding:14px;
+                    background:#fff3f5;
+                    border-radius:8px;
+                    font-size:13px;
                   ">
-                    © 2026 Quick Show.
-                    All rights reserved.
+                    <strong>Important:</strong>
+
+                    <p>
+                      Check-in opens 60 minutes
+                      before showtime and closes
+                      30 minutes after showtime.
+                    </p>
+
+                    <p>
+                      Keep this QR ticket private.
+                      You can also access your
+                      ticket from My Bookings.
+                    </p>
                   </div>
+
+                  <p style="margin-top:24px;">
+                    Enjoy your movie!
+                  </p>
+
+                  <p>
+                    Thanks for booking with us.
+                    <br />
+                    <strong>Quick Show Team</strong>
+                  </p>
 
                 </div>
 
-              </body>
+                <div style="
+                  background:#222222;
+                  padding:16px;
+                  text-align:center;
+                  color:#ffffff;
+                  font-size:12px;
+                ">
+                  © 2026 Quick Show.
+                  All rights reserved.
+                </div>
+
+              </div>
+            </body>
             </html>
           `;
 
+          // Send through the Brevo API helper.
           await sendEmail({
             to: booking.user.email,
             subject:
@@ -643,8 +645,7 @@ const sendBookingConfirmationEmail =
             body: emailHtml,
             attachments: [
               {
-                filename:
-                  "quickshow-ticket.png",
+                filename: "quickshow-ticket.png",
                 content: qrCodeBuffer,
                 cid: "quickshow-ticket-qr",
                 contentType: "image/png",
@@ -689,6 +690,8 @@ const sendShowReminders =
       const reminderTasks = await step.run(
         "prepare-reminder-tasks",
         async () => {
+          await connectDB();
+
           const shows = await Show.find({
             showDateTime: {
               $gte: windowStart,
@@ -703,8 +706,6 @@ const sendShowReminders =
               continue;
             }
 
-            // Find confirmed bookings instead of
-            // reading seat owner IDs.
             const bookings = await Booking.find({
               show: show._id,
               isPaid: true,
@@ -738,14 +739,15 @@ const sendShowReminders =
       if (reminderTasks.length === 0) {
         return {
           sent: 0,
-          message:
-            "No reminders to send.",
+          message: "No reminders to send.",
         };
       }
 
       const results = await step.run(
         "send-all-reminders",
         async () => {
+          await connectDB();
+
           return await Promise.allSettled(
             reminderTasks.map(
               async (task) => {
@@ -756,8 +758,8 @@ const sendShowReminders =
 
                 if (
                   !booking?.isPaid ||
-                  booking.cancellationStatus !==
-                    "active"
+                  (booking.cancellationStatus ||
+                    "active") !== "active"
                 ) {
                   return {
                     skipped: true,
@@ -770,9 +772,10 @@ const sendShowReminders =
                     `Reminder: Your movie "${task.movieTitle}" starts soon!`,
                   body: `
                     <div style="
-                      font-family: Arial, sans-serif;
-                      padding: 20px;
+                      font-family:Arial,sans-serif;
+                      padding:20px;
                     ">
+
                       <h2>
                         Hello ${escapeHtml(task.userName)},
                       </h2>
@@ -810,6 +813,7 @@ const sendShowReminders =
                         <br />
                         Quick Show Team
                       </p>
+
                     </div>
                   `,
                 });
@@ -856,6 +860,8 @@ const sendNewShowNotifications =
       },
     },
     async ({ event }) => {
+      await connectDB();
+
       const { movieTitle } = event.data;
 
       const users = await User.find({});
@@ -870,8 +876,8 @@ const sendNewShowNotifications =
 
         const body = `
           <div style="
-            font-family: Arial, sans-serif;
-            padding: 20px;
+            font-family:Arial,sans-serif;
+            padding:20px;
           ">
 
             <h2>
@@ -883,7 +889,7 @@ const sendNewShowNotifications =
               to Quick Show!
             </p>
 
-            <h3 style="color: #F84565;">
+            <h3 style="color:#F84565;">
               ${escapeHtml(movieTitle)}
             </h3>
 
@@ -910,8 +916,7 @@ const sendNewShowNotifications =
 
       return {
         success: true,
-        message:
-          "New show notifications sent.",
+        message: "New show notifications sent.",
       };
     }
   );

@@ -16,15 +16,17 @@ const connectDB = async () => {
   const mongoUri = process.env.MONGODB_URI;
 
   if (!mongoUri) {
-    throw new Error("MONGODB_URI is missing from environment variables");
+    throw new Error(
+      "MONGODB_URI is missing from environment variables"
+    );
   }
 
-  // Already connected.
+  // Reuse an existing MongoDB connection.
   if (mongoose.connection.readyState === 1) {
     return mongoose.connection;
   }
 
-  // Clear a stale connection attempt after disconnection.
+  // Clear stale connections.
   if (mongoose.connection.readyState === 0) {
     cached.connection = null;
     cached.promise = null;
