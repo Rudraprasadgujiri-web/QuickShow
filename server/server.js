@@ -7,9 +7,17 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import { clerkMiddleware } from "@clerk/express";
+import { serve } from "inngest/express";
 
 import connectDB from "./configs/db.js";
 
+// Inngest client and functions
+import {
+  inngest,
+  functions,
+} from "./inngest/index.js";
+
+// Routes
 import ticketRouter from "./routes/ticketRoutes.js";
 import trailerRouter from "./routes/trailerRoutes.js";
 import showRouter from "./routes/showRoutes.js";
@@ -18,6 +26,7 @@ import adminRouter from "./routes/adminRoutes.js";
 import userRouter from "./routes/userRoutes.js";
 import recommendationRouter from "./routes/recommendationRoutes.js";
 
+// Stripe webhook
 import { stripeWebhooks } from "./controllers/stripeWebhooks.js";
 
 const app = express();
@@ -95,16 +104,28 @@ app.post(
   stripeWebhooks
 );
 
+/* ==================== INNGEST ==================== */
+
+// Inngest must be accessible without Clerk
+// authentication or database middleware.
+//
+// This endpoint handles Inngest registration,
+// event execution, and function requests.
+
+app.use(
+  "/api/inngest",
+  serve({
+    client: inngest,
+    functions,
+  })
+);
+
 /* ==================== MIDDLEWARE ==================== */
 
 app.use(clerkMiddleware());
 app.use(express.json());
 
 /* ==================== PUBLIC MOVIE DISCOVERY ==================== */
-
-// Public TMDB endpoints do not require MongoDB.
-// Route directly to the corresponding showRouter
-// using its original /api/show mount path.
 
 app.use(
   "/api/show",
@@ -115,7 +136,10 @@ app.use(
       "/upcoming",
     ];
 
-    if (req.method === "GET" && publicPaths.includes(req.path)) {
+    if (
+      req.method === "GET" &&
+      publicPaths.includes(req.path)
+    ) {
       return showRouter(req, res, next);
     }
 
@@ -126,7 +150,11 @@ app.use(
 /* ==================== API ROUTES ==================== */
 
 // Scheduled movies and movie details
-app.use("/api/show", ensureDB, showRouter);
+app.use(
+  "/api/show",
+  ensureDB,
+  showRouter
+);
 
 // Recommendations
 app.use(
@@ -182,7 +210,8 @@ app.get("/", (req, res) => {
 app.use("/api", (req, res) => {
   res.status(404).json({
     success: false,
-    message: `API route not found: ${req.method} ${req.originalUrl}`,
+    message:
+      `API route not found: ${req.method} ${req.originalUrl}`,
   });
 });
 
@@ -198,6 +227,10 @@ if (!process.env.VERCEL) {
 
         console.log(
           `Health: http://localhost:${port}/api/health`
+        );
+
+        console.log(
+          `Inngest: http://localhost:${port}/api/inngest`
         );
 
         console.log(
@@ -222,6 +255,7 @@ if (!process.env.VERCEL) {
         "Failed to connect to MongoDB:",
         error
       );
+
       process.exit(1);
     });
 }
